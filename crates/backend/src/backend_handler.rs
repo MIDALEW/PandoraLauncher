@@ -233,6 +233,15 @@ impl BackendState {
                     backend.send.send(bridge::message::MessageToFrontend::ServerContentUpdated { id, content_folder, content: content.into() });
                 });
             },
+            MessageToBackend::InstallServerContentFromFile { id, content_folder, paths, modal_action } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    backend.install_server_content_from_file(id, content_folder, paths).await;
+                    let content = backend.server_content(id, content_folder).await;
+                    backend.send.send(bridge::message::MessageToFrontend::ServerContentUpdated { id, content_folder, content: content.into() });
+                    modal_action.set_finished();
+                });
+            },
             MessageToBackend::RequestLoadContentFolder { id, content_folder } => {
                 tokio::task::spawn(Instance::load_content(self.clone(), id, content_folder));
             },

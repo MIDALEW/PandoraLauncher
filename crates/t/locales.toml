@@ -3434,6 +3434,17 @@ hu = "Hiba a fájlok betöltésekor: ${err: &str}"
 ru = "Ошибка загрузки файлов: ${err: &str}"
 fr = "Erreur lors du chargement des fichiers : ${err: &str}"
 it = "Errore durante il caricamento dei file: ${err: &str}"
+[instance.content.install.select_plugins]
+en = "Select plugins to install"
+pl = "Wybierz wtyczki do zainstalowania"
+de = "Wähle zu installierende Plugins aus"
+hu = "Válaszd ki a telepíteni kívánt bővítményeket"
+sv = "Välj tillägg att installera"
+ru = "Выберите плагины для установки"
+fr = "Sélectionnez les plugins à installer"
+it = "Seleziona i plugin da installare"
+tr = "Yüklenecek eklentileri seç"
+
 [instance.content.install.select_mods]
 en = "Select mods to install"
 tr = "Yüklenecek modları seç"

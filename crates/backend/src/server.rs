@@ -5,6 +5,7 @@
 //! machines without docker — server instances simply report an error.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -1032,5 +1033,46 @@ impl BackendState {
 
         tracker.add_count(file_size);
         modal_action.set_finished();
+    }
+}
+
+impl BackendState {
+    /// Install plugins/mods from arbitrary file paths into a server instance's content folder.
+    pub async fn install_server_content_from_file(
+        self: &Arc<Self>,
+        id: ServerInstanceID,
+        content_folder: bridge::server::ServerContentFolder,
+        paths: Arc<[Arc<PathBuf>]>,
+    ) {
+        let folder = self.servers.lock().get(id).map(|instance| {
+            instance.directories.server.join(content_folder.folder_name())
+        });
+        let Some(folder) = folder else {
+            self.send.send_error("Unknown server instance");
+            return;
+        };
+
+        if let Err(err) = std::fs::create_dir_all(&folder) {
+            self.send.send_error(format!("Unable to create content folder: {err}"));
+            return;
+        }
+
+        for path in paths.iter() {
+            let Some(filename) = path.file_name() else {
+                continue;
+            };
+            let filename = filename.to_string_lossy().into_owned();
+            if filename.starts_with('.') {
+                continue;
+            }
+            let target_path = folder.join(&filename);
+            if target_path == *path.as_ref() {
+                continue;
+            }
+            if let Err(err) = std::fs::copy(path.as_ref(), &target_path) {
+                log::error!("Failed to copy {:?} to {:?}: {err}", path, target_path);
+                self.send.send_warning(format!("Failed to install {filename}"));
+            }
+        }
     }
 }

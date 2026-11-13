@@ -7,7 +7,7 @@ use rustc_hash::FxHashSet;
 use schema::{curseforge::CurseforgeClassId, modrinth::ModrinthProjectType, quickplay::QuickplayPreset};
 use serde::{Deserialize, Serialize};
 
-use crate::{component::named_dropdown::DropdownName, pages::instance::instance_page::InstanceSubpageType, ui::PageType};
+use crate::{component::named_dropdown::{DropdownName, NamedDropdownItem}, pages::instance::instance_page::InstanceSubpageType, ui::PageType};
 
 struct InterfaceConfigHolder {
     config: InterfaceConfig,
@@ -67,6 +67,10 @@ pub struct InterfaceConfig {
     pub instance_shaders_sort_key: InstanceContentSortKey,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_shaders_sort_enabled_first: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub server_content_sort_key: ServerContentSortKey,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub server_content_enabled_first: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub show_snapshots_in_create_instance: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -200,6 +204,35 @@ pub enum LiveGameOutputDisplay {
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, strum::EnumIter)]
 #[serde(rename_all = "lowercase")]
+pub enum ServerContentSortKey {
+    #[default]
+    Filename,
+    FileSize,
+}
+
+impl ServerContentSortKey {
+    pub fn name(self) -> DropdownName {
+        match self {
+            ServerContentSortKey::Filename => DropdownName::translated(t::instance::content::sort_key::filename),
+            ServerContentSortKey::FileSize => DropdownName::translated(t::instance::content::sort_key::filesize),
+        }
+    }
+
+    pub fn items() -> Vec<NamedDropdownItem<Self>> {
+        use strum::IntoEnumIterator;
+        Self::iter().map(|key| NamedDropdownItem { name: key.name(), item: key }).collect()
+    }
+
+    pub fn compare(self, a: &bridge::server::ServerContentSummary, b: &bridge::server::ServerContentSummary) -> std::cmp::Ordering {
+        match self {
+            ServerContentSortKey::Filename => a.filename.cmp(&b.filename),
+            ServerContentSortKey::FileSize => b.size_bytes.cmp(&a.size_bytes),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, strum::EnumIter)]
+#[serde(rename_all = "lowercase")]
 pub enum InstanceContentSortKey {
     #[default]
     Name,
@@ -291,6 +324,8 @@ impl Default for InterfaceConfig {
             instance_resourcepacks_sort_enabled_first: Default::default(),
             instance_shaders_sort_key: Default::default(),
             instance_shaders_sort_enabled_first: Default::default(),
+            server_content_sort_key: Default::default(),
+            server_content_enabled_first: true,
             content_install_latest: true,
             content_filter_version: Default::default(),
             modrinth_page_project_type: default_modrinth_project_type(),

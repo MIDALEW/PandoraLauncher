@@ -427,6 +427,12 @@ pub enum MessageToBackend {
         version_id: Option<Arc<str>>,
         modal_action: ModalAction,
     },
+    InstallServerContentFromFile {
+        id: ServerInstanceID,
+        content_folder: crate::server::ServerContentFolder,
+        paths: Arc<[Arc<PathBuf>]>,
+        modal_action: ModalAction,
+    },
 }
 
 #[derive(Debug)]
