@@ -43,6 +43,8 @@ pub enum PageType {
     Skins,
     Modrinth {
         installing_for: Option<SharedString>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        installing_for_server: Option<SharedString>,
     },
     Curseforge {
         installing_for: Option<SharedString>,
@@ -53,6 +55,8 @@ pub enum PageType {
         project_id: SharedString,
         project_title: SharedString,
         install_for: Option<SharedString>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        install_for_server: Option<SharedString>,
     },
     InstancePage {
         name: SharedString,
@@ -68,8 +72,8 @@ impl PageType {
             PageType::Quickplay => t::quickplay::title().into(),
             PageType::Instances => t::instance::title().into(),
             PageType::Skins => t::skins::title().into(),
-            PageType::Modrinth { installing_for } => {
-                if installing_for.is_some() {
+            PageType::Modrinth { installing_for, installing_for_server } => {
+                if installing_for.is_some() || installing_for_server.is_some() {
                     t::instance::content::install::from_modrinth().into()
                 } else {
                     t::modrinth::name().into()
@@ -304,15 +308,21 @@ impl LauncherUI {
             PageType::Skins => {
                 Ok(LauncherPage::Skins(cx.new(|cx| SkinsPage::new(data, window, cx))))
             },
-            PageType::Modrinth { installing_for } => {
+            PageType::Modrinth { installing_for, installing_for_server } => {
                 let installing_for = installing_for.as_ref().map(|name| InstanceEntries::find_id_by_name(&data.instances, name, cx));
 
                 if let Some(None) = installing_for {
-                    return Err(PageType::Modrinth { installing_for: None })
+                    return Err(PageType::Modrinth { installing_for: None, installing_for_server: None })
+                }
+
+                if let Some(server_name) = installing_for_server.as_ref() {
+                    if crate::entity::server::ServerInstances::find_id_by_name(&data.servers, server_name, cx).is_none() {
+                        return Err(PageType::Modrinth { installing_for: None, installing_for_server: None })
+                    }
                 }
 
                 let page = cx.new(|cx| {
-                    ModrinthSearchPage::new(installing_for.flatten(), data, window, cx)
+                    ModrinthSearchPage::new(installing_for.flatten(), installing_for_server, data, window, cx)
                 });
                 Ok(LauncherPage::Modrinth(page))
             },
@@ -334,16 +344,22 @@ impl LauncherUI {
             PageType::Syncing => {
                 Ok(LauncherPage::Syncing(cx.new(|cx| SyncingPage::new(data, window, cx))))
             },
-            PageType::ModrinthProject { project_id, install_for, project_title } => {
+            PageType::ModrinthProject { project_id, install_for, install_for_server, project_title } => {
                 let install_for_id = install_for.as_ref().map(|name| InstanceEntries::find_id_by_name(&data.instances, name, cx));
 
                 if let Some(None) = install_for_id {
-                    return Err(PageType::ModrinthProject { project_id, install_for: None, project_title })
+                    return Err(PageType::ModrinthProject { project_id, install_for: None, install_for_server: None, project_title })
+                }
+
+                if let Some(server_name) = install_for_server.as_ref() {
+                    if crate::entity::server::ServerInstances::find_id_by_name(&data.servers, server_name, cx).is_none() {
+                        return Err(PageType::ModrinthProject { project_id, install_for: None, install_for_server: None, project_title })
+                    }
                 }
 
                 let project_id = project_id.clone();
                 let page = cx.new(|cx| {
-                    ModrinthProjectPage::new(project_id, install_for_id.flatten(), data, window, cx,)
+                    ModrinthProjectPage::new(project_id, install_for_id.flatten(), install_for_server, data, window, cx,)
                 });
                 Ok(LauncherPage::ModrinthProject(page))
             },
@@ -472,7 +488,7 @@ impl Render for LauncherUI {
                 (show_skins, t::skins::title(), PandoraIcon::FaceSlightlySmiling, PageType::Skins),
             ]),
             (t::instance::content::title(), &[
-                (true, t::modrinth::name(), PandoraIcon::CircleCheck, PageType::Modrinth { installing_for: None }),
+                (true, t::modrinth::name(), PandoraIcon::CircleCheck, PageType::Modrinth { installing_for: None, installing_for_server: None }),
                 (true, t::curseforge::name(), PandoraIcon::Anvil, PageType::Curseforge { installing_for: None }),
             ]),
             (t::instance::sync::files(), &[

@@ -1,25 +1,27 @@
 use std::{path::PathBuf, sync::Arc};
 
 use bridge::{
-    handle::BackendHandle, message::MessageToBackend, server::{ServerContentFolder, ServerInstanceID, ServerType}
+    handle::BackendHandle, message::MessageToBackend, server::ServerContentFolder
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants, DropdownButton}, h_flex, input::{Input, InputEvent, InputState}, list::{List, ListState}, menu::PopupMenuItem, notification::{Notification, NotificationType}, scroll::ScrollableElement, select::{Select, SelectEvent, SelectState}, switch::Switch, v_flex
+    ActiveTheme as _, IndexPath, Sizable, WindowExt, button::{Button, ButtonVariants, DropdownButton}, h_flex, list::{List, ListState}, menu::PopupMenuItem, notification::{Notification, NotificationType}, select::{Select, SelectEvent, SelectState}, switch::Switch, v_flex
 };
+use schema::modrinth::ModrinthProjectType;
 
 use crate::{
     component::{
         named_dropdown::NamedDropdown,
         server_content_list::ServerContentListDelegate,
     },
-    entity::{metadata::AsMetadataResult, DataEntities, server::ServerInstanceEntry},
+    entity::{DataEntities, server::ServerInstanceEntry},
     interface_config::{InterfaceConfig, ServerContentSortKey},
-    icon::PandoraIcon,
 };
+
 
 pub struct ServerContentSubpage {
     server: Entity<ServerInstanceEntry>,
+    #[allow(dead_code)]
     data: DataEntities,
     backend_handle: BackendHandle,
     content_folder: ServerContentFolder,
@@ -141,21 +143,20 @@ impl ServerContentSubpage {
     }
 
     fn add_from_modrinth(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<'_, ServerContentSubpage>) {
-        let server = self.server.read(cx);
-        let server_id = server.id;
-        let server_type = server.server_type;
-        let minecraft_version = ustr::Ustr::from(server.minecraft_version.as_str());
-        let content_folder = self.content_folder;
-        let data = self.data.clone();
-        let backend_handle = self.backend_handle.clone();
+        let server_name = self.server.read(cx).name.clone();
 
-        let state = cx.new(|cx| {
-            ServerModrinthBrowse::new(data, backend_handle, server_id, content_folder, server_type, minecraft_version, window, cx)
-        });
+        let config = InterfaceConfig::get_mut(cx);
+        config.modrinth_page_project_type = match self.content_folder {
+            ServerContentFolder::Mods => ModrinthProjectType::Mod,
+            ServerContentFolder::Plugins => ModrinthProjectType::Plugin,
+        };
 
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            cx.update_entity(&state, |state, cx| state.render_dialog(dialog, cx))
-        });
+        let path = &[crate::ui::PageType::Instances, crate::ui::PageType::ServerInstance { name: server_name.clone() }];
+        let page = crate::ui::PageType::Modrinth {
+            installing_for: None,
+            installing_for_server: Some(server_name),
+        };
+        crate::root::switch_page(page, path, window, cx);
     }
 
     fn add_from_file(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<'_, ServerContentSubpage>) {
@@ -277,186 +278,5 @@ impl Render for ServerContentSubpage {
                 .child(List::new(&self.content_list).search_placeholder(t::common::search()))
                 .child(filter_bar_controls),
         )
-    }
-}
-
-/// Standalone "Add from Modrinth" browser shown in a dialog.
-struct ServerModrinthBrowse {
-    data: DataEntities,
-    backend_handle: BackendHandle,
-    server_id: ServerInstanceID,
-    content_folder: ServerContentFolder,
-    minecraft_version: ustr::Ustr,
-    server_type: ServerType,
-    search_state: Entity<InputState>,
-    _search_subscription: Subscription,
-    hits: Vec<schema::modrinth::ModrinthHit>,
-    loading: bool,
-    total_hits: usize,
-}
-
-impl ServerModrinthBrowse {
-    fn new(
-        data: DataEntities,
-        backend_handle: BackendHandle,
-        server_id: ServerInstanceID,
-        content_folder: ServerContentFolder,
-        server_type: ServerType,
-        minecraft_version: ustr::Ustr,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let search_state = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(match content_folder {
-                    ServerContentFolder::Mods => t::instance::content::search::mod_(),
-                    ServerContentFolder::Plugins => t::instance::content::search::plugins(),
-                })
-                .clean_on_escape()
-        });
-
-        let subscription_state = search_state.clone();
-        let subscription = cx.subscribe_in(&subscription_state, window, |this: &mut Self, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.search(cx);
-            }
-        });
-
-        let mut state = Self {
-            data,
-            backend_handle,
-            server_id,
-            content_folder,
-            minecraft_version,
-            server_type,
-            search_state,
-            _search_subscription: subscription,
-            hits: Vec::new(),
-            loading: false,
-            total_hits: 0,
-        };
-
-        state.search(cx);
-        state
-    }
-
-    fn search(&mut self, cx: &mut Context<Self>) {
-        let query = self.search_state.read(cx).value().trim().to_string();
-
-        let (project_type, category) = match self.content_folder {
-            ServerContentFolder::Mods => {
-                let category = match self.server_type {
-                    ServerType::NeoForge => "neoforge",
-                    _ => "fabric",
-                };
-                ("mod", category)
-            },
-            ServerContentFolder::Plugins => ("plugin", "paper"),
-        };
-
-        let facets = format!("[[\"project_type:{project_type}\"],[\"categories:{category}\"],[\"versions:{}\"]]", self.minecraft_version);
-
-        let request = schema::modrinth::ModrinthSearchRequest {
-            query: if query.is_empty() { None } else { Some(query.into()) },
-            facets: Some(facets.into()),
-            index: schema::modrinth::ModrinthSearchIndex::Relevance,
-            offset: 0,
-            limit: 20,
-        };
-
-        self.loading = true;
-        let data = crate::entity::metadata::FrontendMetadata::request(
-            &self.data.metadata,
-            bridge::meta::MetadataRequest::ModrinthSearch(request),
-            cx,
-        );
-        let result: crate::entity::metadata::FrontendMetadataResult<schema::modrinth::ModrinthSearchResult> = data.read(cx).result();
-        match result {
-            crate::entity::metadata::FrontendMetadataResult::Loading => {
-                self.hits = Vec::new();
-                self.total_hits = 0;
-                cx.observe(&data, |page, data, cx| {
-                    let result: crate::entity::metadata::FrontendMetadataResult<schema::modrinth::ModrinthSearchResult> = data.read(cx).result();
-                    match result {
-                        crate::entity::metadata::FrontendMetadataResult::Loading => {},
-                        crate::entity::metadata::FrontendMetadataResult::Loaded(result) => {
-                            page.hits = result.hits.to_vec();
-                            page.total_hits = result.total_hits;
-                            page.loading = false;
-                            cx.notify();
-                        },
-                        crate::entity::metadata::FrontendMetadataResult::Error(_, _) => {
-                            page.loading = false;
-                            page.hits = Vec::new();
-                            page.total_hits = 0;
-                            cx.notify();
-                        },
-                    }
-                }).detach();
-            },
-            crate::entity::metadata::FrontendMetadataResult::Loaded(result) => {
-                self.hits = result.hits.to_vec();
-                self.total_hits = result.total_hits;
-                self.loading = false;
-            },
-            crate::entity::metadata::FrontendMetadataResult::Error(_, _) => {
-                self.hits = Vec::new();
-                self.loading = false;
-                self.total_hits = 0;
-            },
-        }
-        cx.notify();
-    }
-
-    fn render_dialog(&mut self, dialog: gpui_component::dialog::Dialog, cx: &mut Context<Self>) -> gpui_component::dialog::Dialog {
-        let results: Vec<_> = self.hits.iter().enumerate().map(|(index, hit)| {
-            let name = hit.title.clone().unwrap_or(t::common::unknown().into());
-            let description = hit.description.clone().unwrap_or_default();
-            let project_id = hit.project_id.clone();
-
-            h_flex()
-                .gap_3()
-                .w_full()
-                .min_w_0()
-                .p_2()
-                .border_1()
-                .border_color(cx.theme().border)
-                .rounded(cx.theme().radius)
-                .child(v_flex().truncate().w_full()
-                    .child(name.to_string())
-                    .child(div().text_xs().line_clamp(2).text_color(cx.theme().muted_foreground).child(description.to_string())))
-                .child(Button::new(("install", index))
-                    .success()
-                    .icon(PandoraIcon::Download)
-                    .label(t::instance::content::install::label())
-                    .on_click({
-                        let backend_handle = self.backend_handle.clone();
-                        let server_id = self.server_id;
-                        let content_folder = self.content_folder;
-                        move |_, window, cx| {
-                            let modal_action = bridge::modal_action::ModalAction::default();
-                            backend_handle.send(MessageToBackend::InstallServerContent {
-                                id: server_id,
-                                content_folder,
-                                project_id: project_id.clone(),
-                                version_id: None,
-                                modal_action: modal_action.clone(),
-                            });
-                            crate::modals::generic::show_notification(window, cx, t::instance::content::install::error().into(), modal_action);
-                        }
-                    }))
-        }).collect();
-
-        let body = v_flex()
-            .gap_2()
-            .w(px(560.0))
-            .child(Input::new(&self.search_state).w_full())
-            .child(div().max_h(px(420.0)).overflow_y_scrollbar().child(
-                v_flex().gap_2().children(results),
-            ));
-
-        dialog
-            .title(t::instance::content::install::from_modrinth())
-            .child(body)
     }
 }

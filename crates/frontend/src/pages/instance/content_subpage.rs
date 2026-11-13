@@ -451,7 +451,7 @@ impl InstanceContentSubpage {
         config.preferred_add_content_source = PreferredAddContentSource::Modrinth;
 
         let path = &[PageType::Instances, PageType::InstancePage { name: self.instance_name.clone() }];
-        let page = crate::ui::PageType::Modrinth { installing_for: Some(self.instance_name.clone()) };
+        let page = crate::ui::PageType::Modrinth { installing_for: Some(self.instance_name.clone()), installing_for_server: None };
         root::switch_page(page, path, window, cx);
     }
 

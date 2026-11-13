@@ -427,6 +427,7 @@ impl InstallDialog {
                         ModrinthProjectType::Modpack => RelativePath::new("mods").join(&*install_file.filename),
                         ModrinthProjectType::Resourcepack => RelativePath::new("resourcepacks").join(&*install_file.filename),
                         ModrinthProjectType::Shader => RelativePath::new("shaderpacks").join(&*install_file.filename),
+                        ModrinthProjectType::Plugin => RelativePath::new("plugins").join(&*install_file.filename),
                         ModrinthProjectType::Other | ModrinthProjectType::Server => {
                             window.push_notification((NotificationType::Error, t::instance::content::install::unable_install_other()), cx);
                             return;
@@ -515,6 +516,7 @@ impl InstallDialog {
             ModrinthProjectType::Modpack => t::instance::content::install::new_instance_with::modpack(),
             ModrinthProjectType::Resourcepack => t::instance::content::install::new_instance_with::resourcepack(),
             ModrinthProjectType::Shader => t::instance::content::install::new_instance_with::shader(),
+            ModrinthProjectType::Plugin => t::instance::content::install::new_instance_with::file(),
             ModrinthProjectType::Other | ModrinthProjectType::Server => t::instance::content::install::new_instance_with::file(),
         };
 
@@ -767,6 +769,7 @@ impl InstallDialog {
             ModrinthProjectType::Modpack => format!("{}: ", t::instance::content::version::modpack()),
             ModrinthProjectType::Resourcepack => format!("{}: ", t::instance::content::version::resourcepack()),
             ModrinthProjectType::Shader => format!("{}: ", t::instance::content::version::shader()),
+            ModrinthProjectType::Plugin => format!("{}: ", t::instance::content::version::file()),
             ModrinthProjectType::Other | ModrinthProjectType::Server => format!("{}: ", t::instance::content::version::file()),
         };
 

@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, ops::Range, sync::{Arc, atomic::AtomicBool}, time::Duration};
 
-use bridge::{install::{ContentDownload, ContentInstall, ContentInstallFile, InstallTarget}, instance::{ContentFolder, ContentUpdateStatus, InstanceContentID, InstanceID}, message::MessageToBackend, meta::MetadataRequest, modal_action::ModalAction};
+use bridge::{install::{ContentDownload, ContentInstall, ContentInstallFile, InstallTarget}, instance::{ContentFolder, ContentUpdateStatus, InstanceContentID, InstanceID}, message::MessageToBackend, meta::MetadataRequest, modal_action::ModalAction, server::{ServerContentFolder, ServerInstanceID}};
 use enumset::EnumSet;
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -23,7 +23,7 @@ pub struct ModrinthSearchPage {
     data: DataEntities,
     hits: Vec<ModrinthHit>,
     server_hits: Vec<ModrinthServerHit>,
-    install_for: Option<InstanceID>,
+    install_target: Option<ModrinthInstallTarget>,
     filter_version: Option<Ustr>,
     loading: Option<Subscription>,
     pending_reload: bool,
@@ -52,6 +52,13 @@ pub struct ModrinthSearchPage {
 pub struct InstalledContent {
     pub content_id: InstanceContentID,
     pub status: ContentUpdateStatus
+}
+
+/// What the Modrinth page is being browsed for: an instance, or a server instance.
+#[derive(Clone, Copy)]
+pub enum ModrinthInstallTarget {
+    Instance(InstanceID),
+    Server(ServerInstanceID, ServerContentFolder),
 }
 
 pub fn get_primary_action(
@@ -119,17 +126,34 @@ pub fn env_display(client_side: ModrinthSideRequirement, server_side: ModrinthSi
 }
 
 impl ModrinthSearchPage {
-    pub fn new(install_for: Option<InstanceID>, data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search_state = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(t::instance::content::search::mod_())
-                .clean_on_escape()
-        });
-
+    pub fn new(install_for: Option<InstanceID>, install_for_server: Option<SharedString>, data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut can_install_latest = false;
         let mut specific_installed_content_by_project: enum_map::EnumMap<ContentFolder, FxHashMap<Arc<str>, Vec<InstalledContent>>> = Default::default();
         let mut all_installed_content_by_project: FxHashMap<Arc<str>, Vec<InstalledContent>> = FxHashMap::default();
         let mut filter_version = None;
+
+        let mut install_target = install_for.map(ModrinthInstallTarget::Instance);
+        if let Some(server_name) = install_for_server {
+            if let Some(id) = crate::entity::server::ServerInstances::find_id_by_name(&data.servers, &server_name, cx) {
+                if let Some(entry) = data.servers.read(cx).entries.get(&id) {
+                    let server = entry.read(cx);
+                    filter_version = Some(Ustr::from(server.minecraft_version.as_str()));
+                    let content_folder = ServerContentFolder::for_type(server.server_type).unwrap_or(ServerContentFolder::Mods);
+                    install_target = Some(ModrinthInstallTarget::Server(id, content_folder));
+                    can_install_latest = false;
+                }
+            }
+        }
+
+        let search_placeholder = match install_target {
+            Some(ModrinthInstallTarget::Server(_, ServerContentFolder::Plugins)) => t::instance::content::search::plugins(),
+            _ => t::instance::content::search::mod_(),
+        };
+        let search_state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(search_placeholder)
+                .clean_on_escape()
+        });
 
         let mut content_states = None;
         if let Some(install_for) = install_for {
@@ -204,7 +228,7 @@ impl ModrinthSearchPage {
             data: data.clone(),
             hits: Vec::new(),
             server_hits: Vec::new(),
-            install_for,
+            install_target,
             filter_version,
             loading: None,
             pending_reload: false,
@@ -271,6 +295,7 @@ impl ModrinthSearchPage {
                 ModrinthProjectType::Resourcepack => t::instance::content::search::resourcepack(),
                 ModrinthProjectType::Shader => t::instance::content::search::shader(),
                 ModrinthProjectType::Server => t::instance::servers(),
+                ModrinthProjectType::Plugin => t::instance::content::search::plugins(),
                 ModrinthProjectType::Other => t::common::search(),
             };
             state.set_placeholder(placeholder, window, cx)
@@ -352,6 +377,7 @@ impl ModrinthSearchPage {
             ModrinthProjectType::Resourcepack => "resourcepack",
             ModrinthProjectType::Shader => "shader",
             ModrinthProjectType::Server => "minecraft_java_server",
+            ModrinthProjectType::Plugin => "plugin",
         };
 
         let offset = if self.pending_clear {
@@ -369,7 +395,7 @@ impl ModrinthSearchPage {
         };
 
         let is_mod = filter_project_type == ModrinthProjectType::Mod || filter_project_type == ModrinthProjectType::Modpack;
-        let is_version_filterable = is_mod || is_servers;
+        let is_version_filterable = is_mod || is_servers || filter_project_type == ModrinthProjectType::Plugin;
         if is_version_filterable && let Some(filter_version) = self.filter_version && modrinth_filter_version {
             facets.push_str(if is_servers { ",[\"game_versions=" } else { ",[\"versions=" });
             facets.push_str(&filter_version);
@@ -812,15 +838,19 @@ impl ModrinthSearchPage {
                     let project_id = hit.project_id.clone();
                     let project_title = name.clone();
                     let data = self.data.clone();
-                    let install_for = self.install_for;
+                    let install_target = self.install_target;
                     move |window: &mut Window, cx: &mut App| {
-                        let install_for_name = install_for.and_then(|id| {
-                            crate::entity::instance::InstanceEntries::find_name_by_id(
-                                &data.instances,
-                                id,
-                                cx,
-                            )
-                        });
+                        let (install_for, install_for_server) = match install_target {
+                            Some(ModrinthInstallTarget::Instance(id)) => (
+                                crate::entity::instance::InstanceEntries::find_name_by_id(&data.instances, id, cx),
+                                None,
+                            ),
+                            Some(ModrinthInstallTarget::Server(id, _)) => (
+                                None,
+                                crate::entity::server::ServerInstances::find_name_by_id(&data.servers, id, cx),
+                            ),
+                            None => (None, None),
+                        };
                         let config = InterfaceConfig::get(cx);
                         let mut new_path: Vec<ui::PageType> = config.page_path.to_vec();
                         new_path.push(config.main_page.clone());
@@ -828,7 +858,8 @@ impl ModrinthSearchPage {
                             ui::PageType::ModrinthProject {
                                 project_id: SharedString::new(project_id.clone()),
                                 project_title: project_title.clone(),
-                                install_for: install_for_name,
+                                install_for,
+                                install_for_server,
                             },
                             &new_path,
                             window,
@@ -847,14 +878,14 @@ impl ModrinthSearchPage {
                         let data = self.data.clone();
                         let name = name.clone();
                         let project_id = hit.project_id.clone();
-                        let install_for = self.install_for.clone();
+                        let install_target = self.install_target;
                         let project_type = hit.project_type;
 
                         move |_, window, cx| {
                             cx.stop_propagation();
 
                             if project_type != ModrinthProjectType::Other {
-                                primary_action.perform(name.clone(), &project_id, project_type, install_for, &data, window, cx);
+                                primary_action.perform(name.clone(), &project_id, project_type, install_target, &data, window, cx);
                             } else {
                                 window.push_notification(
                                     (
@@ -986,21 +1017,41 @@ impl PrimaryAction {
         }
     }
 
-    pub fn perform(&self, name: SharedString, project_id: &Arc<str>, project_type: ModrinthProjectType, install_for: Option<InstanceID>, data: &DataEntities, window: &mut Window, cx: &mut App) {
+    pub fn perform(&self, name: SharedString, project_id: &Arc<str>, project_type: ModrinthProjectType, install_target: Option<ModrinthInstallTarget>, data: &DataEntities, window: &mut Window, cx: &mut App) {
+        let instance_install_for = match install_target {
+            Some(ModrinthInstallTarget::Instance(id)) => Some(id),
+            _ => None,
+        };
+
         match self {
             PrimaryAction::Install | PrimaryAction::Reinstall => {
-                crate::modals::modrinth_install::open(
-                    name,
-                    project_id.clone(),
-                    project_type,
-                    install_for,
-                    data,
-                    window,
-                    cx
-                );
+                match install_target {
+                    Some(ModrinthInstallTarget::Server(id, _)) => {
+                        let modal_action = ModalAction::default();
+                        data.backend_handle.send(MessageToBackend::InstallServerContent {
+                            id,
+                            content_folder: server_content_folder_for_project_type(project_type),
+                            project_id: project_id.clone(),
+                            version_id: None,
+                            modal_action: modal_action.clone(),
+                        });
+                        crate::modals::generic::show_notification(window, cx, t::instance::content::install::error().into(), modal_action);
+                    },
+                    _ => {
+                        crate::modals::modrinth_install::open(
+                            name,
+                            project_id.clone(),
+                            project_type,
+                            instance_install_for,
+                            data,
+                            window,
+                            cx
+                        );
+                    },
+                }
             },
             PrimaryAction::InstallLatest => {
-                let Some(install_for) = install_for else {
+                let Some(ModrinthInstallTarget::Instance(install_for)) = install_target else {
                     window.push_notification((NotificationType::Error, t::instance::unable_to_find()), cx);
                     return;
                 };
@@ -1041,7 +1092,7 @@ impl PrimaryAction {
             PrimaryAction::CheckForUpdates => {
                 let modal_action = ModalAction::default();
                 data.backend_handle.send(MessageToBackend::UpdateCheck {
-                    instance: install_for.unwrap(),
+                    instance: instance_install_for.unwrap(),
                     modal_action: modal_action.clone()
                 });
                 crate::modals::generic::show_notification(window, cx,
@@ -1053,7 +1104,7 @@ impl PrimaryAction {
                 for id in ids {
                     let modal_action = ModalAction::default();
                     data.backend_handle.send(MessageToBackend::UpdateContent {
-                        instance: install_for.unwrap(),
+                        instance: instance_install_for.unwrap(),
                         content_id: *id,
                         modal_action: modal_action.clone()
                     });
@@ -1164,12 +1215,16 @@ impl Render for ModrinthSearchPage {
             .child(selection_button("servers", filter_project_type == ModrinthProjectType::Server)
                 .label(t::instance::servers())
             )
+            .child(selection_button("plugins", filter_project_type == ModrinthProjectType::Plugin)
+                .label(t::instance::content::plugins())
+            )
             .on_click(cx.listener(|page, clicked: &Vec<usize>, window, cx| match clicked[0] {
                 0 => page.set_project_type(ModrinthProjectType::Mod, window, cx),
                 1 => page.set_project_type(ModrinthProjectType::Modpack, window, cx),
                 2 => page.set_project_type(ModrinthProjectType::Resourcepack, window, cx),
                 3 => page.set_project_type(ModrinthProjectType::Shader, window, cx),
                 4 => page.set_project_type(ModrinthProjectType::Server, window, cx),
+                5 => page.set_project_type(ModrinthProjectType::Plugin, window, cx),
                 _ => {},
             }));
 
@@ -1199,7 +1254,7 @@ impl Render for ModrinthSearchPage {
             ModrinthProjectType::Resourcepack => FILTER_RESOURCEPACK_CATEGORIES,
             ModrinthProjectType::Shader => FILTER_SHADERPACK_CATEGORIES,
             ModrinthProjectType::Server => FILTER_SERVER_CATEGORIES,
-            ModrinthProjectType::Other => &[],
+            ModrinthProjectType::Plugin | ModrinthProjectType::Other => &[],
         };
 
         let is_category_shown = self.show_categories.load(std::sync::atomic::Ordering::Relaxed);
@@ -1267,7 +1322,8 @@ impl Render for ModrinthSearchPage {
 
         let is_version_filterable = filter_project_type == ModrinthProjectType::Mod
             || filter_project_type == ModrinthProjectType::Modpack
-            || filter_project_type == ModrinthProjectType::Server;
+            || filter_project_type == ModrinthProjectType::Server
+            || filter_project_type == ModrinthProjectType::Plugin;
         let filter_version_toggle = if is_version_filterable && let Some(filter_version) = self.filter_version {
             let title = format!("{}: {}", t::instance::version(), filter_version);
             Some(selection_button("filter_version", InterfaceConfig::get(cx).content_filter_version)
@@ -1420,3 +1476,10 @@ const FILTER_SHADERPACK_CATEGORIES: &[&'static str] = &[
     "semi-realistic",
     "vanilla-like",
 ];
+
+pub(crate) fn server_content_folder_for_project_type(project_type: ModrinthProjectType) -> ServerContentFolder {
+    match project_type {
+        ModrinthProjectType::Mod => ServerContentFolder::Mods,
+        _ => ServerContentFolder::Plugins,
+    }
+}

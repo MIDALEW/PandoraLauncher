@@ -105,6 +105,7 @@ pub enum ModrinthProjectType {
     Resourcepack,
     Shader,
     Server,
+    Plugin,
     #[serde(other)]
     #[default]
     Other,
@@ -118,6 +119,7 @@ impl ModrinthProjectType {
             ModrinthProjectType::Resourcepack => "resourcepack",
             ModrinthProjectType::Shader => "shader",
             ModrinthProjectType::Server => "server",
+            ModrinthProjectType::Plugin => "plugin",
             ModrinthProjectType::Other => "other",
         }
     }

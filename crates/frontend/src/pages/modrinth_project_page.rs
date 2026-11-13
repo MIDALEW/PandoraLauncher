@@ -13,13 +13,13 @@ use strum::IntoEnumIterator;
 use crate::{
     component::error_alert::ErrorAlert, entity::{
         DataEntities, instance::ContentStates, metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState}
-    }, format_downloads, icon::PandoraIcon, pages::modrinth_page::{InstalledContent, PrimaryAction, env_display, get_primary_action, icon_for}
+    }, format_downloads, icon::PandoraIcon, pages::modrinth_page::{InstalledContent, ModrinthInstallTarget, PrimaryAction, env_display, get_primary_action, icon_for}
 };
 
 pub struct ModrinthProjectPage {
     data: DataEntities,
     project_id: SharedString,
-    install_for: Option<InstanceID>,
+    install_target: Option<ModrinthInstallTarget>,
     project: Option<Arc<ModrinthProjectResult>>,
     error: Option<SharedString>,
     active_tab: usize,
@@ -35,16 +35,29 @@ impl ModrinthProjectPage {
     pub fn new(
         project_id: SharedString,
         install_for: Option<InstanceID>,
+        install_for_server: Option<SharedString>,
         data: &DataEntities,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut install_target = install_for.map(ModrinthInstallTarget::Instance);
+        if let Some(server_name) = install_for_server {
+            if let Some(id) = crate::entity::server::ServerInstances::find_id_by_name(&data.servers, &server_name, cx) {
+                if let Some(entry) = data.servers.read(cx).entries.get(&id) {
+                    let server = entry.read(cx);
+                    let content_folder = bridge::server::ServerContentFolder::for_type(server.server_type)
+                        .unwrap_or(bridge::server::ServerContentFolder::Mods);
+                    install_target = Some(ModrinthInstallTarget::Server(id, content_folder));
+                }
+            }
+        }
+
         let mut can_install_latest = false;
         let mut specific_installed_content: enum_map::EnumMap<ContentFolder, Vec<InstalledContent>> = Default::default();
         let mut all_installed_content = Vec::new();
         let mut content_states = None;
 
-        if let Some(install_for) = install_for {
+        if let Some(ModrinthInstallTarget::Instance(install_for)) = install_target {
             if let Some(entry) = data.instances.read(cx).entries.get(&install_for) {
                 let instance = entry.read(cx);
                 let instance_content = instance.content.clone();
@@ -109,7 +122,7 @@ impl ModrinthProjectPage {
         let mut page = Self {
             data: data.clone(),
             project_id,
-            install_for,
+            install_target,
             project: None,
             error: None,
             active_tab: 0,
@@ -246,12 +259,12 @@ impl Render for ModrinthProjectPage {
 
             let install_button: AnyElement = {
                 let data = self.data.clone();
-                let install_for = self.install_for;
+                let install_target = self.install_target;
                 let project_name = project.title.clone()
                     .map(SharedString::new)
                     .unwrap_or(t::instance::content::unnamed().into());
 
-                let primary_action = if install_for.is_some() {
+                let primary_action = if install_target.is_some() {
                     self.get_primary_action(cx)
                 } else {
                     PrimaryAction::Install
@@ -268,7 +281,7 @@ impl Render for ModrinthProjectPage {
                         let project_id_str = project_id_str.clone();
                         move |_, window, cx| {
                             if project_type != ModrinthProjectType::Other {
-                                primary_action.perform(project_name.clone(), &project_id_str, project_type, install_for, &data, window, cx);
+                                primary_action.perform(project_name.clone(), &project_id_str, project_type, install_target, &data, window, cx);
                             } else {
                                 window.push_notification(
                                     (NotificationType::Error, t::instance::content::install::unknown_type()),
