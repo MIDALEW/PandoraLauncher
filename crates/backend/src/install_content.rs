@@ -184,7 +184,6 @@ impl BackendState {
         }
 
         let mut dot_minecraft_dir = None;
-        let mut instance_running = false;
 
         let loader = content.loader;
         let minecraft_version = content.minecraft_version;
@@ -206,8 +205,6 @@ impl BackendState {
         if let bridge::install::InstallTarget::Instance(instance_id) = content.target {
             let mut instance_state = self.instance_state.write();
             if let Some(instance) = instance_state.instances.get_mut(instance_id) {
-                instance_running = !instance.processes.is_empty();
-
                 if instance.configuration.get().loader == Loader::Vanilla {
                     instance.configuration.modify(|config| {
                         config.loader = loader;
@@ -222,9 +219,6 @@ impl BackendState {
         }
 
         if let Some(dot_minecraft_dir) = dot_minecraft_dir {
-            let mods_dir = dot_minecraft_dir.join("mods");
-            let mut cannot_modify_while_running = false;
-
             for install in files {
                 let Some(install_path) = install.install_path else {
                     self.send.send_warning(format!("Unable to determine install path for {}", install.filename));
@@ -232,11 +226,6 @@ impl BackendState {
                 };
 
                 let target_path = dot_minecraft_dir.join(&install_path);
-
-                if instance_running && target_path.starts_with(&mods_dir) {
-                    cannot_modify_while_running = true;
-                    continue;
-                }
 
                 let _ = std::fs::create_dir_all(target_path.parent().unwrap());
 
@@ -261,9 +250,6 @@ impl BackendState {
                 }
             }
 
-            if cannot_modify_while_running {
-                self.send.send_warning("Cannot modify mods folder while instance is running");
-            }
         }
 
         drop(instance_lock_guard);

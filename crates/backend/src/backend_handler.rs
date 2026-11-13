@@ -347,16 +347,9 @@ impl BackendState {
                     return;
                 };
 
-                let mut cannot_modify_while_running = false;
-
                 for mod_id in mod_ids {
-                    if let Some((instance_mod, folder)) = instance.try_get_content(mod_id) {
+                    if let Some((instance_mod, _folder)) = instance.try_get_content(mod_id) {
                         if instance_mod.enabled == enabled {
-                            continue;
-                        }
-
-                        if folder == ContentFolder::Mods && !instance.processes.is_empty() {
-                            cannot_modify_while_running = true;
                             continue;
                         }
 
@@ -370,24 +363,15 @@ impl BackendState {
                         let _ = std::fs::rename(&instance_mod.path, new_path);
                     }
                 }
-
-                if cannot_modify_while_running {
-                    self.send.send_warning("Cannot modify mods folder while instance is running");
-                }
             },
             MessageToBackend::SetContentChildEnabled { id, content_id: mod_id, child_id, child_name, child_filename, disabled_default, enabled } => {
                 let mut instance_state = self.instance_state.write();
                 if let Some(instance) = instance_state.instances.get_mut(id)
-                    && let Some((instance_mod, folder)) = instance.try_get_content(mod_id)
+                    && let Some((instance_mod, _folder)) = instance.try_get_content(mod_id)
                 {
                     let Some(aux_path) = crate::fs::pandora_aux_path_for_content(instance_mod) else {
                         return;
                     };
-
-                    if folder == ContentFolder::Mods && !instance.processes.is_empty() {
-                        self.send.send_warning("Cannot modify mods folder while instance is running");
-                        return;
-                    }
 
                     let mut aux: AuxiliaryContentMeta = crate::fs::read_json(&aux_path).unwrap_or_default();
 
@@ -546,18 +530,11 @@ impl BackendState {
                     return;
                 };
 
-                let mut cannot_modify_while_running = false;
-
                 for mod_id in mod_ids {
-                    let Some((instance_mod, folder)) = instance.try_get_content(mod_id) else {
+                    let Some((instance_mod, _folder)) = instance.try_get_content(mod_id) else {
                         self.send.send_error("Unable to delete mod, invalid id");
                         continue;
                     };
-
-                    if folder == ContentFolder::Mods && !instance.processes.is_empty() {
-                        cannot_modify_while_running = true;
-                        continue;
-                    }
 
                     _ = std::fs::remove_file(&instance_mod.path);
 
@@ -566,9 +543,6 @@ impl BackendState {
                     }
                 }
 
-                if cannot_modify_while_running {
-                    self.send.send_warning("Cannot modify mods folder while instance is running");
-                }
             },
             MessageToBackend::GenerateMetadata { instance: id, content_ids, modal_action } => {
                 let this = self.clone();
