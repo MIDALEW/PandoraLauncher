@@ -61,6 +61,28 @@ pub struct ServerStats {
     pub memory_bytes: Option<u64>,
     pub players_online: Option<i64>,
     pub players_max: Option<i64>,
+    pub load: ServerLoadStats,
+}
+
+/// TPS/MSPT sampled from RCON (Paper only; None on vanilla).
+/// Reported as 1m/5m/15m windows.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ServerLoadStats {
+    pub tps_1m: Option<f32>,
+    pub tps_5m: Option<f32>,
+    pub tps_15m: Option<f32>,
+    pub mspt_1m: Option<f32>,
+    pub mspt_5m: Option<f32>,
+    pub mspt_15m: Option<f32>,
+}
+
+/// One file or directory in the server's data folder.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServerFileInfo {
+    /// Path relative to the server root ('server/' folder), using '/' separators.
+    pub path: Arc<str>,
+    pub size_bytes: u64,
+    pub is_dir: bool,
 }
 
 /// A world discovered by the backend.

@@ -727,6 +727,7 @@ impl BackendState {
             memory_bytes: None,
             players_online: None,
             players_max: None,
+            load: bridge::server::ServerLoadStats::default(),
         };
 
         if status == ServerStatus::Running {
@@ -741,9 +742,46 @@ impl BackendState {
                     stats.players_max = captures.get(2).and_then(|m| m.as_str().parse().ok());
                 }
             }
+            stats.load = self.server_load_stats(id).await;
         }
 
         stats
+    }
+
+    /// Sample TPS and MSPT by parsing the paper `/tps` and `/mspt` RCON output.
+    /// Vanilla servers do not have these commands; both come back as None.
+    async fn server_load_stats(self: &Arc<Self>, id: ServerInstanceID) -> bridge::server::ServerLoadStats {
+        let parse_load = |output: &str| -> [Option<f32>; 3] {
+            // Strip color codes, asterisks and other non-numeric wrappers
+            let cleaned: String = output.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == ',' || *c == ' ' || *c == ':').collect();
+            let floats: Vec<f32> = Regex::new(r"\d+(\.\d+)?").unwrap()
+                .find_iter(&cleaned)
+                .filter_map(|m| m.as_str().parse::<f32>().ok())
+                .collect();
+            if floats.len() < 3 {
+                return [None, None, None];
+            }
+            // The last three numbers are the 1m/5m/15m windows
+            let start = floats.len() - 3;
+            [Some(floats[start]), Some(floats[start + 1]), Some(floats[start + 2])]
+        };
+
+        let mut load = bridge::server::ServerLoadStats::default();
+
+        if let Ok(output) = self.run_rcon_command(id, "tps").await {
+            let [one, five, fifteen] = parse_load(&output);
+            load.tps_1m = one;
+            load.tps_5m = five;
+            load.tps_15m = fifteen;
+        }
+        if let Ok(output) = self.run_rcon_command(id, "mspt").await {
+            let [one, five, fifteen] = parse_load(&output);
+            load.mspt_1m = one;
+            load.mspt_5m = five;
+            load.mspt_15m = fifteen;
+        }
+
+        load
     }
 
     /// Read the last `tail` lines of the server log.
@@ -1076,6 +1114,109 @@ impl BackendState {
                 log::error!("Failed to copy {:?} to {:?}: {err}", path, target_path);
                 self.send.send_warning(format!("Failed to install {filename}"));
             }
+        }
+    }
+}
+
+impl BackendState {
+    /// List all files and directories under the server's data folder (relative paths, '/' separated).
+    /// Skips hidden files and oversized subtrees are listed anyway (no cap besides the depth limit).
+    pub async fn list_server_files(self: &Arc<Self>, id: ServerInstanceID) -> Vec<bridge::server::ServerFileInfo> {
+        let root = self.servers.lock().get(id).map(|instance| instance.directories.server.clone());
+        let Some(root) = root else {
+            return Vec::new();
+        };
+
+        let mut files = Vec::new();
+        let mut stack: Vec<(std::path::PathBuf, usize)> = vec![(root.as_ref().to_path_buf(), 0)];
+        const MAX_DEPTH: usize = 8;
+        const MAX_ENTRIES: usize = 5000;
+
+        while let Some((dir, depth)) = stack.pop() {
+            if files.len() >= MAX_ENTRIES {
+                break;
+            }
+            let read = std::fs::read_dir(&dir);
+            let Ok(read) = read else {
+                continue;
+            };
+            for entry in read.flatten() {
+                if files.len() >= MAX_ENTRIES {
+                    break;
+                }
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                let relative = match path.strip_prefix(&root) {
+                    Ok(rel) => rel,
+                    Err(_) => continue,
+                };
+                let relative = relative.to_string_lossy().replace('\\', "/");
+                let metadata = entry.metadata().ok();
+                let is_dir = metadata.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+                files.push(bridge::server::ServerFileInfo {
+                    path: Arc::from(relative.as_str()),
+                    size_bytes: metadata.as_ref().map(|m| m.len()).unwrap_or(0),
+                    is_dir,
+                });
+                if is_dir && depth < MAX_DEPTH {
+                    stack.push((path, depth + 1));
+                }
+            }
+        }
+
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        files
+    }
+
+    /// Resolve a relative path inside the server's data folder, refusing to escape it.
+    fn resolve_server_file(&self, id: ServerInstanceID, relative: &str) -> Option<std::path::PathBuf> {
+        let root = self.servers.lock().get(id).map(|instance| instance.directories.server.clone())?;
+        let candidate = root.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let canonical_root = root.canonicalize().ok()?;
+        let canonical = candidate.canonicalize().ok()?;
+        if !canonical.starts_with(&canonical_root) {
+            return None;
+        }
+        Some(canonical)
+    }
+
+    pub async fn read_server_file(self: &Arc<Self>, id: ServerInstanceID, relative: Arc<str>) -> (Option<Arc<str>>, Option<Arc<str>>) {
+        let Some(path) = self.resolve_server_file(id, &relative) else {
+            return (None, Some("Invalid or unknown file".into()));
+        };
+        if !path.is_file() {
+            return (None, Some("Not a file".into()));
+        }
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(err) => return (None, Some(format!("Unable to stat file: {err}").into())),
+        };
+        const MAX_FILE_SIZE: u64 = 512 * 1024;
+        if metadata.len() > MAX_FILE_SIZE {
+            return (None, Some("File too large to edit (max 512 KB)".into()));
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(content) => (Some(content.into()), None),
+                Err(_) => (None, Some("File is not a UTF-8 text file".into())),
+            },
+            Err(err) => (None, Some(format!("Unable to read file: {err}").into())),
+        }
+    }
+
+    pub async fn write_server_file(self: &Arc<Self>, id: ServerInstanceID, relative: Arc<str>, content: Arc<str>) -> (bool, Option<Arc<str>>) {
+        let Some(path) = self.resolve_server_file(id, &relative) else {
+            return (false, Some("Invalid or unknown file".into()));
+        };
+        if !path.is_file() {
+            return (false, Some("Not a file".into()));
+        }
+        match std::fs::write(&path, content.as_bytes()) {
+            Ok(()) => (true, None),
+            Err(err) => (false, Some(format!("Unable to write file: {err}").into())),
         }
     }
 }

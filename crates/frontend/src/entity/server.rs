@@ -1,6 +1,6 @@
 use std::{path::Path, sync::Arc};
 
-use bridge::server::{ServerContentFolder, ServerContentSummary, ServerInstanceSummary, ServerInstanceID, ServerStats, ServerStatus, ServerType, ServerWorldInfo};
+use bridge::server::{ServerContentFolder, ServerContentSummary, ServerFileInfo, ServerInstanceSummary, ServerInstanceID, ServerStats, ServerStatus, ServerType, ServerWorldInfo};
 use gpui::{prelude::*, *};
 use indexmap::IndexMap;
 use schema::loader::Loader;
@@ -120,6 +120,28 @@ impl ServerLogs {
     pub fn new() -> Self {
         Self {
             logs: std::collections::HashMap::new(),
+        }
+    }
+}
+
+pub struct ServerFiles {
+    pub files: std::collections::HashMap<ServerInstanceID, Arc<[ServerFileInfo]>>,
+    /// The most recent file read request, keyed by path.
+    pub content: Option<ServerFileRead>,
+}
+
+#[derive(Clone)]
+pub struct ServerFileRead {
+    pub path: Arc<str>,
+    pub content: Option<Arc<str>>,
+    pub error: Option<Arc<str>>,
+}
+
+impl ServerFiles {
+    pub fn new() -> Self {
+        Self {
+            files: std::collections::HashMap::new(),
+            content: None,
         }
     }
 }

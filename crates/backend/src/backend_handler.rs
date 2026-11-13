@@ -199,6 +199,34 @@ impl BackendState {
                     backend.send.send(bridge::message::MessageToFrontend::ServerLogUpdated { id, lines: lines.into() });
                 });
             },
+            MessageToBackend::RequestServerFiles { id } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    let files = backend.list_server_files(id).await;
+                    backend.send.send(bridge::message::MessageToFrontend::ServerFilesUpdated { id, files: files.into() });
+                });
+            },
+            MessageToBackend::ReadServerFile { id, path } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    let (content, error) = backend.read_server_file(id, path.clone()).await;
+                    backend.send.send(bridge::message::MessageToFrontend::ServerFileContent { id, path, content, error });
+                });
+            },
+            MessageToBackend::WriteServerFile { id, path, content } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    let (success, error) = backend.write_server_file(id, path.clone(), content).await;
+                    if success {
+                        backend.send.send_success(format!("Saved {path}"));
+                    } else {
+                        backend.send.send_error(error.clone().unwrap_or_else(|| "Unable to save file".into()).to_string());
+                    }
+                    let files = backend.list_server_files(id).await;
+                    backend.send.send(bridge::message::MessageToFrontend::ServerFileWritten { id, path: path.clone(), success, error: error.clone() });
+                    backend.send.send(bridge::message::MessageToFrontend::ServerFilesUpdated { id, files: files.into() });
+                });
+            },
             MessageToBackend::SetServerInstanceConfiguration { id, port, motd, extra_ports, extra_env, memory, eula_accepted } => {
                 self.set_server_configuration(id, port, motd, extra_ports, extra_env, memory, eula_accepted).await;
             },

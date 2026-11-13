@@ -5,7 +5,7 @@ use gpui::{App, Entity, Global};
 use parking_lot::RwLock;
 
 use crate::entity::{
-    account::AccountEntries, instance::InstanceEntries, metadata::FrontendMetadata, server::{ServerInstances, ServerLogs}
+    account::AccountEntries, instance::InstanceEntries, metadata::FrontendMetadata, server::{ServerInstances, ServerFiles, ServerLogs}
 };
 
 pub mod account;
@@ -20,6 +20,7 @@ pub struct DataEntities {
     pub accounts: Entity<AccountEntries>,
     pub servers: Entity<ServerInstances>,
     pub server_logs: Entity<ServerLogs>,
+    pub server_files: Entity<ServerFiles>,
     pub backend_handle: BackendHandle,
     pub theme_folder: Arc<Path>,
     pub panic_messages: Arc<PanicMessages>,

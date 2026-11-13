@@ -13,7 +13,7 @@ use crate::{
     entity::{DataEntities, server::ServerInstanceEntry},
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
-    pages::{page::Page, server_instance::{console_subpage::ServerConsoleSubpage, content_subpage::ServerContentSubpage, settings_subpage::ServerSettingsSubpage, worlds_subpage::ServerWorldsSubpage}},
+    pages::{page::Page, server_instance::{console_subpage::ServerConsoleSubpage, content_subpage::ServerContentSubpage, files_subpage::ServerFilesSubpage, settings_subpage::ServerSettingsSubpage, stats_subpage::ServerStatsSubpage, worlds_subpage::ServerWorldsSubpage}},
 };
 
 pub struct ServerInstancePage {
@@ -106,18 +106,15 @@ impl Render for ServerInstancePage {
         let show_mods = server_type == ServerType::Fabric || server_type == ServerType::NeoForge;
         let show_plugins = server_type == ServerType::Paper;
 
+        let show_content = show_mods || show_plugins;
         let selected_index = match &self.subpage {
             ServerSubpage::Worlds(_) => 0,
             ServerSubpage::Console(_) => 1,
-            ServerSubpage::Mods(_) => 2,
-            ServerSubpage::Plugins(_) => 2,
-            ServerSubpage::Settings(_) => {
-                if show_mods || show_plugins {
-                    3
-                } else {
-                    2
-                }
-            },
+            ServerSubpage::Stats(_) => 2,
+            ServerSubpage::Mods(_) => 3,
+            ServerSubpage::Plugins(_) => 3,
+            ServerSubpage::Files(_) => if show_content { 4 } else { 3 },
+            ServerSubpage::Settings(_) => if show_content { 5 } else { 4 },
         };
 
         v_flex()
@@ -129,27 +126,37 @@ impl Render for ServerInstancePage {
                     .underline()
                     .child(Tab::new().label(t::server::worlds()))
                     .child(Tab::new().label(t::server::console()))
+                    .child(Tab::new().label(t::server::stats()))
                     .when(show_mods, |this| {
                         this.child(Tab::new().label(t::instance::content::mods()))
                     })
                     .when(show_plugins, |this| {
                         this.child(Tab::new().label(t::instance::content::plugins()))
                     })
+                    .child(Tab::new().label(t::server::files()))
                     .child(Tab::new().label(t::settings::title()))
                     .on_click(cx.listener(move |_, index, _, cx| {
                         let page_type = match *index {
                             0 => ServerSubpageType::Worlds,
                             1 => ServerSubpageType::Console,
-                            2 => {
+                            2 => ServerSubpageType::Stats,
+                            3 => {
                                 if show_mods {
                                     ServerSubpageType::Mods
                                 } else if show_plugins {
                                     ServerSubpageType::Plugins
                                 } else {
+                                    ServerSubpageType::Files
+                                }
+                            },
+                            4 => {
+                                if show_mods || show_plugins {
+                                    ServerSubpageType::Files
+                                } else {
                                     ServerSubpageType::Settings
                                 }
                             },
-                            3 => ServerSubpageType::Settings,
+                            5 => ServerSubpageType::Settings,
                             _ => {
                                 return;
                             },
@@ -167,8 +174,10 @@ pub enum ServerSubpageType {
     #[default]
     Worlds,
     Console,
+    Stats,
     Mods,
     Plugins,
+    Files,
     Settings,
 }
 
@@ -176,8 +185,10 @@ pub enum ServerSubpageType {
 pub enum ServerSubpage {
     Worlds(Entity<ServerWorldsSubpage>),
     Console(Entity<ServerConsoleSubpage>),
+    Stats(Entity<ServerStatsSubpage>),
     Mods(Entity<ServerContentSubpage>),
     Plugins(Entity<ServerContentSubpage>),
+    Files(Entity<ServerFilesSubpage>),
     Settings(Entity<ServerSettingsSubpage>),
 }
 
@@ -186,8 +197,10 @@ impl ServerSubpage {
         match self {
             ServerSubpage::Worlds(_) => ServerSubpageType::Worlds,
             ServerSubpage::Console(_) => ServerSubpageType::Console,
+            ServerSubpage::Stats(_) => ServerSubpageType::Stats,
             ServerSubpage::Mods(_) => ServerSubpageType::Mods,
             ServerSubpage::Plugins(_) => ServerSubpageType::Plugins,
+            ServerSubpage::Files(_) => ServerSubpageType::Files,
             ServerSubpage::Settings(_) => ServerSubpageType::Settings,
         }
     }
@@ -196,8 +209,10 @@ impl ServerSubpage {
         match self {
             Self::Worlds(entity) => entity.into_any_element(),
             Self::Console(entity) => entity.into_any_element(),
+            Self::Stats(entity) => entity.into_any_element(),
             Self::Mods(entity) => entity.into_any_element(),
             Self::Plugins(entity) => entity.into_any_element(),
+            Self::Files(entity) => entity.into_any_element(),
             Self::Settings(entity) => entity.into_any_element(),
         }
     }
@@ -219,11 +234,17 @@ impl ServerSubpageType {
             ServerSubpageType::Console => ServerSubpage::Console(cx.new(|cx| {
                 ServerConsoleSubpage::new(server, data, backend_handle.clone(), window, cx)
             })),
+            ServerSubpageType::Stats => ServerSubpage::Stats(cx.new(|cx| {
+                ServerStatsSubpage::new(server, data, backend_handle.clone(), window, cx)
+            })),
             ServerSubpageType::Mods => ServerSubpage::Mods(cx.new(|cx| {
                 ServerContentSubpage::new(server, data, backend_handle.clone(), window, cx)
             })),
             ServerSubpageType::Plugins => ServerSubpage::Plugins(cx.new(|cx| {
                 ServerContentSubpage::new(server, data, backend_handle.clone(), window, cx)
+            })),
+            ServerSubpageType::Files => ServerSubpage::Files(cx.new(|cx| {
+                ServerFilesSubpage::new(server, data, backend_handle.clone(), window, cx)
             })),
             ServerSubpageType::Settings => ServerSubpage::Settings(cx.new(|cx| {
                 ServerSettingsSubpage::new(server, data, backend_handle.clone(), window, cx)

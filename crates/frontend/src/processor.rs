@@ -163,6 +163,20 @@ impl Processor {
                     cx.notify();
                 });
             },
+            MessageToFrontend::ServerFilesUpdated { id, files } => {
+                self.data.server_files.update(cx, |files_state, cx| {
+                    files_state.files.insert(id, files);
+                    cx.notify();
+                });
+            },
+            MessageToFrontend::ServerFileContent { id: _, path, content, error } => {
+                self.data.server_files.update(cx, |files_state, cx| {
+                    files_state.content = Some(crate::entity::server::ServerFileRead { path, content, error });
+                    cx.notify();
+                });
+            },
+            MessageToFrontend::ServerFileWritten { .. } => {}, // toast already emitted by backend
+
             MessageToFrontend::AddNotification { .. } => {
                 self.with_main_window(message, cx, |_, message, window, cx| {
                     let MessageToFrontend::AddNotification { notification_type, message } = message else {

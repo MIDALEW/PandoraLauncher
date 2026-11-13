@@ -433,6 +433,18 @@ pub enum MessageToBackend {
         paths: Arc<[Arc<PathBuf>]>,
         modal_action: ModalAction,
     },
+    RequestServerFiles {
+        id: ServerInstanceID,
+    },
+    ReadServerFile {
+        id: ServerInstanceID,
+        path: Arc<str>,
+    },
+    WriteServerFile {
+        id: ServerInstanceID,
+        path: Arc<str>,
+        content: Arc<str>,
+    },
 }
 
 #[derive(Debug)]
@@ -530,6 +542,22 @@ pub enum MessageToFrontend {
         id: ServerInstanceID,
         content_folder: crate::server::ServerContentFolder,
         content: Arc<[crate::server::ServerContentSummary]>,
+    },
+    ServerFilesUpdated {
+        id: ServerInstanceID,
+        files: Arc<[crate::server::ServerFileInfo]>,
+    },
+    ServerFileContent {
+        id: ServerInstanceID,
+        path: Arc<str>,
+        content: Option<Arc<str>>,
+        error: Option<Arc<str>>,
+    },
+    ServerFileWritten {
+        id: ServerInstanceID,
+        path: Arc<str>,
+        success: bool,
+        error: Option<Arc<str>>,
     },
     ManualCurseforgeDownloadsRequired {
         request: ManualCurseforgeDownloadRequest,
