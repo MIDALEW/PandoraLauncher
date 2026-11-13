@@ -5345,6 +5345,17 @@ fr = "Ajouter le serveur à l'instance"
 it = "Aggiungi server all'istanza"
 tr = "Sunucuyu örneğe ekle"
 
+[server.working]
+en = "Working…"
+pl = "Trwa…"
+de = "Wird bearbeitet…"
+hu = "Folyamatban…"
+sv = "Arbetar…"
+ru = "Выполняется…"
+fr = "En cours…"
+it = "In corso…"
+tr = "Çalışılıyor…"
+
 [server.title]
 en = "Servers"
 pl = "Serwery"

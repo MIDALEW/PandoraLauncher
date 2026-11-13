@@ -7,7 +7,7 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Disableable, Sizable, WindowExt, button::{Button, ButtonVariants}, checkbox::Checkbox, h_flex, input::{Input, InputState, TextareaState, Textarea}, notification::NotificationType, select::Select, v_flex
+    ActiveTheme as _, Disableable, Sizable, WindowExt, button::{Button, ButtonVariants}, checkbox::Checkbox, h_flex, input::{Input, InputState, TextareaState, Textarea}, notification::NotificationType, select::{Select, SelectState}, v_flex
 };
 
 use crate::{
@@ -103,6 +103,10 @@ impl Render for ServerWorldsSubpage {
                         let world = world.name.clone();
                         move |_, window, cx| {
                             let modal_action = bridge::modal_action::ModalAction::default();
+                        let tracker = modal_action.push_tracker(t::server::working().into());
+                        tracker.add_total(1);
+                            let tracker = modal_action.push_tracker(t::server::working().into());
+                            tracker.add_total(1);
                             data.backend_handle.send(MessageToBackend::SwitchServerWorld { id: server_id, world: world.clone().into(), modal_action: modal_action.clone() });
                             crate::modals::generic::show_notification(window, cx, t::instance::content::install::error().into(), modal_action);
                         }
@@ -176,6 +180,17 @@ fn format_size(bytes: u64) -> String {
         format!("{} KB", bytes / KB)
     }
 }
+struct CreateWorldState {
+    server_id: ServerInstanceID,
+    data: DataEntities,
+    name_input: Entity<InputState>,
+    seed_input: Entity<InputState>,
+    extra_props: Entity<TextareaState>,
+    structures: Entity<bool>,
+    game_mode: Entity<SelectState<NamedDropdown<String>>>,
+    difficulty: Entity<SelectState<NamedDropdown<String>>>,
+    level_type: Entity<SelectState<NamedDropdown<String>>>,
+}
 
 fn open_create_world(
     server_id: ServerInstanceID,
@@ -183,91 +198,113 @@ fn open_create_world(
     window: &mut Window,
     cx: &mut App,
 ) {
-    window.open_dialog(cx, move |dialog, window, cx| {
+    let state = cx.new(|cx| {
         let name_input = cx.new(|cx| InputState::new(window, cx).placeholder(t::server::worlds::create_placeholder()));
         let seed_input = cx.new(|cx| InputState::new(window, cx).placeholder(""));
         let extra_props = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).default_value(""));
-        let structures_checkbox = cx.new(|_| true);
 
-        let game_mode_dropdown = NamedDropdown::create_and_select(vec![
+        let game_mode = NamedDropdown::create_and_select(vec![
             NamedDropdownItem { name: DropdownName::Literal("Survival".into()), item: "survival".to_string() },
             NamedDropdownItem { name: DropdownName::Literal("Creative".into()), item: "creative".to_string() },
             NamedDropdownItem { name: DropdownName::Literal("Adventure".into()), item: "adventure".to_string() },
             NamedDropdownItem { name: DropdownName::Literal("Spectator".into()), item: "spectator".to_string() },
         ], "survival".to_string(), window, cx);
-        let difficulty_dropdown = NamedDropdown::create_and_select(vec![
+        let difficulty = NamedDropdown::create_and_select(vec![
             NamedDropdownItem { name: DropdownName::Literal("Peaceful".into()), item: "peaceful".to_string() },
             NamedDropdownItem { name: DropdownName::Literal("Easy".into()), item: "easy".to_string() },
             NamedDropdownItem { name: DropdownName::Literal("Normal".into()), item: "normal".to_string() },
             NamedDropdownItem { name: DropdownName::Literal("Hard".into()), item: "hard".to_string() },
         ], "easy".to_string(), window, cx);
-        let level_type_dropdown = NamedDropdown::create_and_select(vec![
+        let level_type = NamedDropdown::create_and_select(vec![
             NamedDropdownItem { name: DropdownName::Literal("Normal".into()), item: "minecraft:normal".to_string() },
             NamedDropdownItem { name: DropdownName::Literal("Flat".into()), item: "minecraft:flat".to_string() },
             NamedDropdownItem { name: DropdownName::Literal("Large Biomes".into()), item: "minecraft:large_biomes".to_string() },
             NamedDropdownItem { name: DropdownName::Literal("Amplified".into()), item: "minecraft:amplified".to_string() },
         ], "minecraft:normal".to_string(), window, cx);
 
-        let content = v_flex()
-            .gap_3()
-            .child(crate::labelled(t::server::worlds(), Input::new(&name_input)))
-            .child(crate::labelled("Seed", Input::new(&seed_input)))
-            .child(crate::labelled("Game mode", Select::new(&game_mode_dropdown).w_full()))
-            .child(crate::labelled("Difficulty", Select::new(&difficulty_dropdown).w_full()))
-            .child(crate::labelled("Level type", Select::new(&level_type_dropdown).w_full()))
-            .child(Checkbox::new("generate_structures").label("Generate structures").checked(true).on_click({
-                let structures_checkbox = structures_checkbox.clone();
-                move |value, _, cx| {
-                    structures_checkbox.update(cx, |current, _| *current = *value);
-                }
-            }))
-            .child(crate::labelled("Extra server.properties (KEY=VALUE)", Textarea::new(&extra_props).h(px(100.0))));
+        CreateWorldState {
+            server_id,
+            data,
+            name_input,
+            seed_input,
+            extra_props,
+            structures: cx.new(|_| true),
+            game_mode,
+            difficulty,
+            level_type,
+        }
+    });
 
-        let structures_checkbox_for_create = structures_checkbox.clone();
-        let game_mode_dropdown_for_create = game_mode_dropdown.clone();
-        let difficulty_dropdown_for_create = difficulty_dropdown.clone();
-        let level_type_dropdown_for_create = level_type_dropdown.clone();
+    window.open_dialog(cx, move |dialog, _window, cx| {
+        cx.update_entity(&state, |state, cx| {
+            let structures = *state.structures.read(cx);
+            let name_input = state.name_input.clone();
+            let seed_input = state.seed_input.clone();
+            let extra_props = state.extra_props.clone();
+            let game_mode_dropdown = state.game_mode.clone();
+            let difficulty_dropdown = state.difficulty.clone();
+            let level_type_dropdown = state.level_type.clone();
+            let server_id = state.server_id;
+            let data = state.data.clone();
+            let structures_entity = state.structures.clone();
 
-        dialog
-            .title(t::server::worlds::create())
-            .child(content)
-            .overlay_closable(false)
-            .footer(h_flex().gap_2().w_full()
-                .child(Button::new("cancel").flex_1().label(t::common::cancel()).on_click(|_, window, cx| {
-                    window.close_dialog(cx);
-                }))
-                .child(Button::new("create").flex_1().success().label(t::common::ok()).on_click({
-                    let data = data.clone();
-                    move |_, window, cx| {
-                        let name = name_input.read(cx).value().to_string();
-                        if name.trim().is_empty() {
-                            window.push_notification((NotificationType::Error, SharedString::new("World name cannot be empty")), cx);
-                            return;
-                        }
-                        let seed = seed_input.read(cx).value().to_string();
-                        let extra_properties = extra_props.read(cx).value().to_string();
-                        let game_mode = game_mode_dropdown_for_create.read(cx).selected_value().cloned().unwrap_or_else(|| "survival".to_string());
-                        let difficulty = difficulty_dropdown_for_create.read(cx).selected_value().cloned().unwrap_or_else(|| "easy".to_string());
-                        let level_type = level_type_dropdown_for_create.read(cx).selected_value().cloned().unwrap_or_else(|| "minecraft:normal".to_string());
-                        let generate_structures = *structures_checkbox_for_create.read(cx);
-
-                        let world = bridge::server::ServerWorldCreate {
-                            id: server_id,
-                            name: name.trim().to_string(),
-                            seed,
-                            game_mode,
-                            difficulty,
-                            level_type,
-                            generate_structures,
-                            extra_properties,
-                        };
-
-                        let modal_action = bridge::modal_action::ModalAction::default();
-                        data.backend_handle.send(MessageToBackend::CreateServerWorld { world, modal_action: modal_action.clone() });
-                        window.close_dialog(cx);
-                        crate::modals::generic::show_notification(window, cx, t::instance::content::install::error().into(), modal_action);
+            let content = v_flex()
+                .gap_3()
+                .child(crate::labelled(t::server::worlds(), Input::new(&name_input)))
+                .child(crate::labelled("Seed", Input::new(&seed_input)))
+                .child(crate::labelled("Game mode", Select::new(&game_mode_dropdown).w_full()))
+                .child(crate::labelled("Difficulty", Select::new(&difficulty_dropdown).w_full()))
+                .child(crate::labelled("Level type", Select::new(&level_type_dropdown).w_full()))
+                .child(Checkbox::new("generate_structures").label("Generate structures").checked(structures).on_click({
+                    let structures_entity = structures_entity.clone();
+                    move |value, _, cx| {
+                        structures_entity.update(cx, |current, _| *current = *value);
                     }
-                })))
+                }))
+                .child(crate::labelled("Extra server.properties (KEY=VALUE)", Textarea::new(&extra_props).h(px(100.0))));
+
+            dialog
+                .title(t::server::worlds::create())
+                .child(content)
+                .overlay_closable(false)
+                .footer(h_flex().gap_2().w_full()
+                    .child(Button::new("cancel").flex_1().label(t::common::cancel()).on_click(|_, window, cx| {
+                        window.close_dialog(cx);
+                    }))
+                    .child(Button::new("create").flex_1().success().label(t::common::ok()).on_click({
+                        move |_, window, cx| {
+                            let name = name_input.read(cx).value().to_string();
+                            if name.trim().is_empty() {
+                                window.push_notification((NotificationType::Error, SharedString::new("World name cannot be empty")), cx);
+                                return;
+                            }
+                            let seed = seed_input.read(cx).value().to_string();
+                            let extra_properties = extra_props.read(cx).value().to_string();
+                            let game_mode = game_mode_dropdown.read(cx).selected_value().cloned().unwrap_or_else(|| "survival".to_string());
+                            let difficulty = difficulty_dropdown.read(cx).selected_value().cloned().unwrap_or_else(|| "easy".to_string());
+                            let level_type = level_type_dropdown.read(cx).selected_value().cloned().unwrap_or_else(|| "minecraft:normal".to_string());
+                            let generate_structures = *structures_entity.read(cx);
+
+                            let world = bridge::server::ServerWorldCreate {
+                                id: server_id,
+                                name: name.trim().to_string(),
+                                seed,
+                                game_mode,
+                                difficulty,
+                                level_type,
+                                generate_structures,
+                                extra_properties,
+                            };
+
+                            let modal_action = bridge::modal_action::ModalAction::default();
+                            let tracker = modal_action.push_tracker(t::server::working().into());
+                            tracker.add_total(1);
+                            data.backend_handle.send(MessageToBackend::CreateServerWorld { world, modal_action: modal_action.clone() });
+                            window.close_dialog(cx);
+                            crate::modals::generic::show_notification(window, cx, t::instance::content::install::error().into(), modal_action);
+                        }
+                    })))
+        })
     });
 }
 

@@ -84,6 +84,8 @@ impl ServerList {
                         let name = name.clone();
                         move |_, window, cx| {
                             let modal_action = bridge::modal_action::ModalAction::default();
+                            let tracker = modal_action.push_tracker(t::server::working().into());
+                            tracker.add_total(1);
                             data.backend_handle.send(bridge::message::MessageToBackend::StartServerInstance { id, modal_action: modal_action.clone() });
                             crate::modals::generic::show_notification(window, cx, t::instance::content::install::error().into(), modal_action);
                             let _ = name;

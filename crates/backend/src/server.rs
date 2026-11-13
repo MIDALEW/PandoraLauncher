@@ -178,7 +178,10 @@ impl BackendState {
             return Ok(());
         }
 
-        pull_image(&docker).await?;
+        if docker.inspect_image(SERVER_IMAGE).await.is_err() {
+            log::info!("Pulling {SERVER_IMAGE}");
+            pull_image(&docker).await?;
+        }
 
         let env = env_from_config(&server, &minecraft_version, memory_max_mb, &active_world);
         let bindings = port_bindings(&server);

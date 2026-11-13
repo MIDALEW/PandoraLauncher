@@ -132,6 +132,8 @@ impl ServerContentSubpage {
         let server_id = self.server.read(cx).id;
         let content_folder = self.content_folder;
         let modal_action = bridge::modal_action::ModalAction::default();
+        let tracker = modal_action.push_tracker(t::server::working().into());
+        tracker.add_total(1);
 
         self.backend_handle.send(MessageToBackend::InstallServerContentFromFile {
             id: server_id,
