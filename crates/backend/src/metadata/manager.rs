@@ -18,7 +18,7 @@ use schema::{
         ModrinthChangelogRequest, ModrinthChangelogResult, ModrinthProjectRequest,
         ModrinthProjectResult, ModrinthProjectVersion, ModrinthProjectVersionsRequest,
         ModrinthProjectVersionsResult, ModrinthProjectsRequest, ModrinthProjectsResponse,
-        ModrinthSearchRequest, ModrinthSearchResult, ModrinthVersionFileUpdateResult,
+        ModrinthSearchRequest, ModrinthSearchResult, ModrinthServerSearchRequest, ModrinthServerSearchResult, ModrinthVersionFileUpdateResult,
         ModrinthVersionsFromHashesRequest, ModrinthVersionsFromHashesResponse
     },
     version::MinecraftVersion, version_manifest::MinecraftVersionManifest
@@ -82,6 +82,7 @@ pub struct MetadataManagerStates {
     pub(super) assets_index: HashMap<Ustr, MetaStateWrapper<AssetsIndex>>,
     pub(super) java_runtime_manifests: HashMap<Ustr, MetaStateWrapper<JavaRuntimeComponentManifest>>,
     pub(super) modrinth_search: HashMap<ModrinthSearchRequest, MetaStateWrapper<ModrinthSearchResult>>,
+    pub(super) modrinth_server_search: HashMap<ModrinthServerSearchRequest, MetaStateWrapper<ModrinthServerSearchResult>>,
     pub(super) modrinth_project_versions: HashMap<ModrinthProjectVersionsRequest, MetaStateWrapper<ModrinthProjectVersionsResult>>,
     pub(super) modrinth_project: HashMap<ModrinthProjectRequest, MetaStateWrapper<ModrinthProjectResult>>,
     pub(super) modrinth_projects: HashMap<ModrinthProjectsRequest, MetaStateWrapper<ModrinthProjectsResponse>>,

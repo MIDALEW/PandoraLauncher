@@ -97,6 +97,8 @@ struct InstalledContentIds {
 
 impl BackendState {
     pub async fn install_content(self: &Arc<Self>, content: ContentInstall, modal_action: ModalAction) {
+        let ContentInstall { servers, .. } = &content;
+        let servers = servers.clone();
         let needs_installed_content_ids = content.files.iter().any(|content_file| {
             match content_file.download {
                 ContentDownload::Modrinth { install_dependencies, .. } | ContentDownload::Curseforge { install_dependencies, .. } => {
@@ -218,7 +220,12 @@ impl BackendState {
             instance_lock_guard = Some(self.instance_state.write());
         }
 
-        if let Some(dot_minecraft_dir) = dot_minecraft_dir {
+        if let Some(dot_minecraft_dir) = dot_minecraft_dir.clone() {
+            let server_dat_path = dot_minecraft_dir.join("servers.dat");
+            if let Err(err) = crate::instance::add_servers_to_dat(&server_dat_path, &servers) {
+                log::error!("Failed to add servers to servers.dat: {err}");
+            }
+
             for install in files {
                 let Some(install_path) = install.install_path else {
                     self.send.send_warning(format!("Unable to determine install path for {}", install.filename));

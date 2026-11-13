@@ -416,7 +416,8 @@ impl InstallDialog {
                         target,
                         loader,
                         minecraft_version: selected_minecraft_version.as_str().into(),
-                        files: files.into(),
+                        servers: [].into(),
+                    files: files.into(),
                     };
 
                     window.close_dialog(cx);

@@ -13,7 +13,7 @@ use ustr::Ustr;
 use uuid::Uuid;
 
 use crate::{
-    BackendState, CachedMinecraftProfile, LoginError, account::BackendAccount, arcfactory::ArcStrFactory, fs::FolderChanges, instance::Instance, launch::{ArgumentExpansionKey, LaunchError}, log_reader, metadata::{items::{AssetsIndexMetadataItem, CurseforgeChangelogMetadataItem, CurseforgeGetModFilesMetadataItem, CurseforgeSearchMetadataItem, FabricLoaderManifestMetadataItem, ForgeInstallerMavenMetadataItem, MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem, ModrinthChangelogMetadataItem, ModrinthProjectMetadataItem, ModrinthProjectVersionsMetadataItem, ModrinthSearchMetadataItem, ModrinthV3VersionUpdateMetadataItem, ModrinthVersionUpdateMetadataItem, MojangJavaRuntimeComponentMetadataItem, MojangJavaRuntimesMetadataItem, NeoforgeInstallerMavenMetadataItem, VersionUpdateParameters, VersionV3LoaderFields, VersionV3UpdateParameters}, manager::MetaLoadError}, mod_metadata::{ContentUpdateAction, ContentUpdateKey}, skin_manager::SkinManager
+    BackendState, CachedMinecraftProfile, LoginError, account::BackendAccount, arcfactory::ArcStrFactory, fs::FolderChanges, instance::Instance, launch::{ArgumentExpansionKey, LaunchError}, log_reader, metadata::{items::{AssetsIndexMetadataItem, CurseforgeChangelogMetadataItem, CurseforgeGetModFilesMetadataItem, CurseforgeSearchMetadataItem, FabricLoaderManifestMetadataItem, ForgeInstallerMavenMetadataItem, MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem, ModrinthChangelogMetadataItem, ModrinthProjectMetadataItem, ModrinthProjectVersionsMetadataItem, ModrinthSearchMetadataItem, ModrinthServerSearchMetadataItem, ModrinthV3VersionUpdateMetadataItem, ModrinthVersionUpdateMetadataItem, MojangJavaRuntimeComponentMetadataItem, MojangJavaRuntimesMetadataItem, NeoforgeInstallerMavenMetadataItem, VersionUpdateParameters, VersionV3LoaderFields, VersionV3UpdateParameters}, manager::MetaLoadError}, mod_metadata::{ContentUpdateAction, ContentUpdateKey}, skin_manager::SkinManager
 };
 
 impl BackendState {
@@ -43,6 +43,10 @@ impl BackendState {
                         bridge::meta::MetadataRequest::ModrinthSearch(ref search) => {
                             let (result, handle) = meta.fetch_with_keepalive(ModrinthSearchMetadataItem(search), force_reload).await;
                             (result.map(MetadataResult::ModrinthSearchResult), handle)
+                        },
+                        bridge::meta::MetadataRequest::ModrinthServerSearch(ref search) => {
+                            let (result, handle) = meta.fetch_with_keepalive(ModrinthServerSearchMetadataItem(search), force_reload).await;
+                            (result.map(MetadataResult::ModrinthServerSearchResult), handle)
                         },
                         bridge::meta::MetadataRequest::ModrinthProjectVersions(ref project_versions) => {
                             let (result, handle) = meta.fetch_with_keepalive(ModrinthProjectVersionsMetadataItem(project_versions.clone()), force_reload).await;
@@ -85,6 +89,149 @@ impl BackendState {
             },
             MessageToBackend::ReorderServers { id, from_index, to_index } => {
                 tokio::task::spawn(Instance::reorder_servers(self.clone(), id, from_index, to_index));
+            },
+            MessageToBackend::AddServer { id, name, address } => {
+                let server_dat_path = self.instance_state.read().instances.get(id).map(|instance| instance.server_dat_path.clone());
+                if let Some(server_dat_path) = server_dat_path {
+                    tokio::task::spawn_blocking(move || {
+                        let servers = [bridge::install::InstallServer { name, address }];
+                        if let Err(err) = crate::instance::add_servers_to_dat(&server_dat_path, &servers) {
+                            log::error!("Failed to add server to servers.dat: {err}");
+                        }
+                    });
+                }
+            },
+            MessageToBackend::CreateServerInstance {
+                name,
+                server_type,
+                minecraft_version,
+                port,
+                extra_ports,
+                motd,
+                memory,
+                eula_accepted,
+                modal_action,
+            } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    let result = backend.create_server_instance(
+                        &name, server_type, &minecraft_version, port, extra_ports, motd, memory, eula_accepted,
+                    ).await;
+                    match result {
+                        Ok(_) => modal_action.set_finished(),
+                        Err(err) => {
+                            log::error!("Unable to create server instance: {err}");
+                            modal_action.set_finished_with_error(format!("{err:#}").into());
+                        },
+                    }
+                });
+            },
+            MessageToBackend::DeleteServerInstance { id, modal_action } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    backend.delete_server(id).await;
+                    modal_action.set_finished();
+                });
+            },
+            MessageToBackend::StartServerInstance { id, modal_action } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    backend.start_server(id, modal_action).await;
+                });
+            },
+            MessageToBackend::StopServerInstance { id } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    backend.stop_server(id).await;
+                });
+            },
+            MessageToBackend::RequestServerWorlds { id } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    let worlds = backend.server_worlds(id).await;
+                    backend.send.send(bridge::message::MessageToFrontend::ServerWorldsUpdated { id, worlds: worlds.into() });
+                });
+            },
+            MessageToBackend::CreateServerWorld { world, modal_action } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    backend.create_server_world(world).await;
+                    modal_action.set_finished();
+                    let worlds = backend.server_worlds(bridge::server::ServerInstanceID::dangling()).await;
+                    let _ = worlds;
+                });
+            },
+            MessageToBackend::SwitchServerWorld { id, world, modal_action } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    backend.switch_server_world(id, world.to_string()).await;
+                    modal_action.set_finished();
+                    let worlds = backend.server_worlds(id).await;
+                    backend.send.send(bridge::message::MessageToFrontend::ServerWorldsUpdated { id, worlds: worlds.into() });
+                });
+            },
+            MessageToBackend::DeleteServerWorld { id, world } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    backend.delete_server_world(id, world.to_string()).await;
+                    let worlds = backend.server_worlds(id).await;
+                    backend.send.send(bridge::message::MessageToFrontend::ServerWorldsUpdated { id, worlds: worlds.into() });
+                });
+            },
+            MessageToBackend::SendServerCommand { id, command, channel } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    let result = backend.send_server_command(id, command.to_string()).await;
+                    let _ = channel.send(result.map_err(|e| Arc::from(e.as_str())));
+                });
+            },
+            MessageToBackend::RequestServerStats { id } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    let stats = backend.server_stats(id).await;
+                    backend.send.send(bridge::message::MessageToFrontend::ServerStatsUpdated { id, stats });
+                });
+            },
+            MessageToBackend::RequestServerLog { id, tail } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    let lines = backend.server_log_tail(id, tail).await;
+                    backend.send.send(bridge::message::MessageToFrontend::ServerLogUpdated { id, lines: lines.into() });
+                });
+            },
+            MessageToBackend::SetServerInstanceConfiguration { id, port, motd, extra_ports, extra_env, memory, eula_accepted } => {
+                self.set_server_configuration(id, port, motd, extra_ports, extra_env, memory, eula_accepted).await;
+            },
+            MessageToBackend::RequestServerContent { id, content_folder } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    let content = backend.server_content(id, content_folder).await;
+                    backend.send.send(bridge::message::MessageToFrontend::ServerContentUpdated { id, content_folder, content: content.into() });
+                });
+            },
+            MessageToBackend::SetServerContentEnabled { id, content_folder, filenames, enabled } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    backend.set_server_content_enabled(id, content_folder, filenames, enabled).await;
+                    let content = backend.server_content(id, content_folder).await;
+                    backend.send.send(bridge::message::MessageToFrontend::ServerContentUpdated { id, content_folder, content: content.into() });
+                });
+            },
+            MessageToBackend::DeleteServerContent { id, content_folder, filenames } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    backend.delete_server_content(id, content_folder, filenames).await;
+                    let content = backend.server_content(id, content_folder).await;
+                    backend.send.send(bridge::message::MessageToFrontend::ServerContentUpdated { id, content_folder, content: content.into() });
+                });
+            },
+            MessageToBackend::InstallServerContent { id, content_folder, project_id, version_id, modal_action } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    backend.install_server_content_modrinth(id, content_folder, project_id, version_id, modal_action.clone()).await;
+                    let content = backend.server_content(id, content_folder).await;
+                    backend.send.send(bridge::message::MessageToFrontend::ServerContentUpdated { id, content_folder, content: content.into() });
+                });
             },
             MessageToBackend::RequestLoadContentFolder { id, content_folder } => {
                 tokio::task::spawn(Instance::load_content(self.clone(), id, content_folder));
@@ -504,6 +651,7 @@ impl BackendState {
                     target: InstallTarget::NewInstance { name: Some(name) },
                     loader,
                     minecraft_version: minecraft_version.into(),
+                    servers: [].into(),
                     files: Arc::from([
                         ContentInstallFile {
                             replace_old: None,
@@ -850,7 +998,8 @@ impl BackendState {
                                 target: InstallTarget::Instance(id),
                                 loader,
                                 minecraft_version,
-                                files: [ContentInstallFile {
+                                servers: [].into(),
+                    files: [ContentInstallFile {
                                     replace_old: Some(mod_summary.path.clone()),
                                     path: bridge::install::ContentInstallPath::Raw(path.into()),
                                     download: ContentDownload::Url {
@@ -894,7 +1043,8 @@ impl BackendState {
                                 target: InstallTarget::Instance(id),
                                 loader,
                                 minecraft_version,
-                                files: [ContentInstallFile {
+                                servers: [].into(),
+                    files: [ContentInstallFile {
                                     replace_old: Some(mod_summary.path.clone()),
                                     path: bridge::install::ContentInstallPath::Raw(path.into()),
                                     download: ContentDownload::Url {
@@ -2071,6 +2221,7 @@ impl BackendState {
             loader,
             minecraft_version,
             files,
+            servers: [].into(),
         };
 
         self.install_content(install, modal_action.clone()).await;

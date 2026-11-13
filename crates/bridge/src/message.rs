@@ -11,6 +11,7 @@ use schema::{
 use ustr::Ustr;
 use uuid::Uuid;
 
+use crate::server::ServerInstanceID;
 use crate::{
     account::Account, game_output::GameOutputLogLevel, import::{ImportFromOtherLauncherJob, OtherLauncher}, install::ContentInstall, instance::{
         ContentFolder, InstanceContentID, InstanceContentSummary, InstanceID, InstancePlaytime, InstanceServerSummary, InstanceStatus, InstanceWorldSummary
@@ -171,6 +172,11 @@ pub enum MessageToBackend {
         id: InstanceID,
         from_index: usize,
         to_index: usize,
+    },
+    AddServer {
+        id: InstanceID,
+        name: Arc<str>,
+        address: Arc<str>,
     },
     RequestLoadContentFolder {
         id: InstanceID,
@@ -340,6 +346,87 @@ pub enum MessageToBackend {
         instance_id: InstanceID,
         group: Arc<str>
     },
+    CreateServerInstance {
+        name: Ustr,
+        server_type: crate::server::ServerType,
+        minecraft_version: Ustr,
+        port: u16,
+        extra_ports: Arc<[crate::server::ServerPortMapping]>,
+        motd: Option<Arc<str>>,
+        memory: Option<InstanceMemoryConfiguration>,
+        eula_accepted: bool,
+        modal_action: ModalAction,
+    },
+    DeleteServerInstance {
+        id: ServerInstanceID,
+        modal_action: ModalAction,
+    },
+    StartServerInstance {
+        id: ServerInstanceID,
+        modal_action: ModalAction,
+    },
+    StopServerInstance {
+        id: ServerInstanceID,
+    },
+    RequestServerWorlds {
+        id: ServerInstanceID,
+    },
+    CreateServerWorld {
+        world: crate::server::ServerWorldCreate,
+        modal_action: ModalAction,
+    },
+    SwitchServerWorld {
+        id: ServerInstanceID,
+        world: Arc<str>,
+        modal_action: ModalAction,
+    },
+    DeleteServerWorld {
+        id: ServerInstanceID,
+        world: Arc<str>,
+    },
+    SendServerCommand {
+        id: ServerInstanceID,
+        command: Arc<str>,
+        channel: tokio::sync::oneshot::Sender<Result<String, Arc<str>>>,
+    },
+    RequestServerStats {
+        id: ServerInstanceID,
+    },
+    RequestServerLog {
+        id: ServerInstanceID,
+        tail: usize,
+    },
+    SetServerInstanceConfiguration {
+        id: ServerInstanceID,
+        port: u16,
+        motd: Option<Arc<str>>,
+        extra_ports: Arc<[crate::server::ServerPortMapping]>,
+        extra_env: Arc<str>,
+        memory: Option<InstanceMemoryConfiguration>,
+        eula_accepted: bool,
+    },
+    RequestServerContent {
+        id: ServerInstanceID,
+        content_folder: crate::server::ServerContentFolder,
+    },
+    SetServerContentEnabled {
+        id: ServerInstanceID,
+        content_folder: crate::server::ServerContentFolder,
+        filenames: Arc<[Arc<str>]>,
+        enabled: bool,
+    },
+    DeleteServerContent {
+        id: ServerInstanceID,
+        content_folder: crate::server::ServerContentFolder,
+        filenames: Arc<[Arc<str>]>,
+    },
+    InstallServerContent {
+        id: ServerInstanceID,
+        content_folder: crate::server::ServerContentFolder,
+        project_id: Arc<str>,
+        version_id: Option<Arc<str>>,
+        modal_action: ModalAction,
+    },
 }
 
 #[derive(Debug)]
@@ -412,6 +499,32 @@ pub enum MessageToFrontend {
         update: UpdatePrompt,
     },
     OpenOrFocusMainWindow,
+    ServerInstanceAdded {
+        summary: crate::server::ServerInstanceSummary,
+    },
+    ServerInstanceRemoved {
+        id: ServerInstanceID,
+    },
+    ServerInstanceModified {
+        summary: crate::server::ServerInstanceSummary,
+    },
+    ServerWorldsUpdated {
+        id: ServerInstanceID,
+        worlds: Arc<[crate::server::ServerWorldInfo]>,
+    },
+    ServerStatsUpdated {
+        id: ServerInstanceID,
+        stats: crate::server::ServerStats,
+    },
+    ServerLogUpdated {
+        id: ServerInstanceID,
+        lines: Arc<str>,
+    },
+    ServerContentUpdated {
+        id: ServerInstanceID,
+        content_folder: crate::server::ServerContentFolder,
+        content: Arc<[crate::server::ServerContentSummary]>,
+    },
     ManualCurseforgeDownloadsRequired {
         request: ManualCurseforgeDownloadRequest,
     },

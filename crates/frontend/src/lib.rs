@@ -16,7 +16,7 @@ use parking_lot::RwLock;
 
 use crate::{
     entity::{
-        DataEntities, PanicMessages, account::AccountEntries, instance::InstanceEntries, metadata::FrontendMetadata
+        DataEntities, PanicMessages, account::AccountEntries, instance::InstanceEntries, metadata::FrontendMetadata, server::{ServerInstances, ServerLogs}
     }, interface_config::InterfaceConfig, processor::Processor, root::{LauncherRoot, LauncherRootGlobal}
 };
 
@@ -154,12 +154,18 @@ pub fn start(
             entries: IndexMap::new(),
         });
         let metadata = cx.new(|_| FrontendMetadata::new(backend_handle.clone()));
+        let servers = cx.new(|_| ServerInstances {
+            entries: IndexMap::new(),
+        });
+        let server_logs = cx.new(|_| ServerLogs::new());
         let accounts = cx.new(|_| AccountEntries::default());
         let data = DataEntities {
             instances,
             metadata,
             backend_handle,
             accounts,
+            servers,
+            server_logs,
             theme_folder: theme_folder.into(),
             panic_messages: Arc::new(PanicMessages {
                 panic_message,

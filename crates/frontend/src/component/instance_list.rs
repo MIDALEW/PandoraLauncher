@@ -174,7 +174,7 @@ impl InstanceList {
         }
     }
 
-    fn render_card_group(group_name: SharedString, children: Vec<Div>, cx: &mut App, drag_info: Option<ReorderableDragInfo>) -> AnyElement {
+    pub(crate) fn render_card_group(group_name: SharedString, children: Vec<Div>, cx: &mut App, drag_info: Option<ReorderableDragInfo>) -> AnyElement {
         let size = Size::new(
             gpui::AvailableSpace::MinContent,
             gpui::AvailableSpace::MinContent

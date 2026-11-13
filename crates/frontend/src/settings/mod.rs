@@ -14,6 +14,7 @@ mod general;
 mod appearance;
 mod network;
 mod java;
+pub(crate) mod theme_colors;
 
 struct SettingsRoot {
     settings: Settings,
@@ -348,6 +349,11 @@ impl SettingsRoot {
                 for item_ix in items {
                     let item = &group.items[item_ix];
 
+                    if let SettingItemWidget::FullWidth(func) = &item.widget {
+                        item_elements.push((func)(window, cx));
+                        continue;
+                    }
+
                     let widget = match &item.widget {
                         SettingItemWidget::None => {
                             continue;
@@ -423,6 +429,7 @@ impl SettingsRoot {
 
                             (func)(backend_config, window, cx)
                         },
+                        SettingItemWidget::FullWidth(_) => unreachable!("FullWidth items are rendered before this match"),
                         SettingItemWidget::Any(func) => {
                             (func)(window, cx)
                         },
@@ -440,7 +447,7 @@ impl SettingsRoot {
                             .child(div().text_color(cx.theme().muted_foreground).child((item.description)())))
                         .child(h_flex().max_w_2_5().min_w_0().overflow_x_hidden().justify_end().child(widget));
 
-                    item_elements.push(item_element);
+                    item_elements.push(item_element.into_any_element());
                 }
 
                 let items = v_flex()
@@ -499,6 +506,7 @@ enum SettingItemWidget {
     },
     Backend(Rc<dyn Fn(&BackendConfig, &mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
     Any(Rc<dyn Fn(&mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
+    FullWidth(Rc<dyn Fn(&mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
 }
 
 struct SettingItem {

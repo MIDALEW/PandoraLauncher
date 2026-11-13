@@ -162,6 +162,7 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
 
     // Create initial directories
     let _ = std::fs::create_dir_all(&directories.instances_dir);
+    let _ = std::fs::create_dir_all(&directories.servers_dir);
     state_file_watching.watch_filesystem(directories.root_launcher_dir.clone(), WatchTarget::RootDir);
 
     // Load accounts
@@ -188,6 +189,8 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
         should_quit: AtomicBool::new(false),
         content_install_semaphore: Semaphore::new(8),
         manual_curseforge_downloads: ManualCurseforgeDownloadSession::default(),
+        servers: parking_lot::Mutex::new(server_instance::manager::ServerInstanceManager::new()),
+        docker: tokio::sync::OnceCell::new(),
     };
 
     log::debug!("Doing initial backend load");
@@ -195,6 +198,7 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
     runtime.block_on(async {
         state.send.send(state.account_info.write().get().create_update_message());
         state.load_all_instances().await;
+        state.load_all_server_instances();
     });
 
     runtime.spawn(state.start(recv, watcher_rx));
@@ -214,6 +218,8 @@ pub enum WatchTarget {
     InstanceContentDir { id: InstanceID, folder: ContentFolder },
     SkinLibraryDir,
     ManualCurseForgeDownloadDirectory { session_id: usize },
+    ServersDir,
+    ServerDir { id: bridge::server::ServerInstanceID },
 }
 
 pub struct BackendStateInstances {
@@ -250,6 +256,8 @@ pub struct BackendState {
     pub should_quit: AtomicBool,
     pub content_install_semaphore: Semaphore,
     pub manual_curseforge_downloads: ManualCurseforgeDownloadSession,
+    pub servers: parking_lot::Mutex<server_instance::manager::ServerInstanceManager>,
+    pub docker: tokio::sync::OnceCell<bollard::Docker>,
 }
 
 pub struct CachedMinecraftProfile {
@@ -346,6 +354,46 @@ impl BackendState {
                 self.file_watching.write().watch_filesystem(path.into(), WatchTarget::InvalidInstanceDir);
             }
         }
+    }
+
+    pub fn load_all_server_instances(&self) {
+        log::info!("Loading all server instances");
+
+        self.file_watching.write().watch_filesystem(self.directories.servers_dir.clone(), WatchTarget::ServersDir);
+        let servers_dir = self.directories.servers_dir.clone();
+        let ids = self.servers.lock().load_all(&servers_dir);
+        for id in ids {
+            self.send_server_instance_added(id);
+        }
+    }
+
+    pub fn send_server_instance_added(&self, id: bridge::server::ServerInstanceID) {
+        let Some(instance) = self.servers.lock().get(id).map(|instance| {
+            (instance.name.clone(), instance.configuration.peek().clone(), instance.uptime_seconds(), instance.status, instance.server_path.clone())
+        }) else {
+            return;
+        };
+
+        let (name, configuration, uptime_secs, status, root_path) = instance;
+        log::info!("Loaded server instance {name}");
+        let name_for_watch = name.clone();
+        let summary = bridge::server::ServerInstanceSummary {
+            id,
+            name,
+            server_type: configuration.server.server_type,
+            minecraft_version: configuration.base.minecraft_version,
+            loader: configuration.base.loader,
+            status: status.into(),
+            uptime_secs,
+            players_online: None,
+            active_world: configuration.server.active_world.clone().into(),
+            configuration,
+            root_path,
+        };
+
+        self.send.send(bridge::message::MessageToFrontend::ServerInstanceAdded { summary });
+
+        let _ = self.file_watching.write().watch_filesystem(self.directories.servers_dir.as_ref().join(&*name_for_watch).into(), WatchTarget::ServerDir { id });
     }
 
     pub fn remove_instance(&self, id: InstanceID) {
@@ -1294,7 +1342,8 @@ impl BackendState {
                 target: bridge::install::InstallTarget::Library,
                 loader,
                 minecraft_version,
-                files: content_install_files.into(),
+                servers: [].into(),
+                    files: content_install_files.into(),
             };
 
             if !manual_downloads.is_empty() {

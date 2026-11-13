@@ -15,10 +15,11 @@ use schema::{
     java_runtimes::{JAVA_RUNTIMES_URL, JavaRuntimes},
     maven::MavenMetadataXml,
     modrinth::{
-        MODRINTH_PROJECT_URL, MODRINTH_SEARCH_URL, ModrinthChangelogRequest, ModrinthChangelogResult,
+        MODRINTH_PROJECT_URL, MODRINTH_SEARCH_URL, MODRINTH_SERVER_SEARCH_URL, ModrinthChangelogRequest, ModrinthChangelogResult,
         ModrinthLoader, ModrinthProjectRequest, ModrinthProjectResult, ModrinthProjectVersion,
         ModrinthProjectVersionsRequest, ModrinthProjectVersionsResult, ModrinthProjectsRequest,
         ModrinthProjectsResponse, ModrinthSearchRequest, ModrinthSearchResult,
+        ModrinthServerSearchRequest, ModrinthServerSearchResult,
         ModrinthVersionFileUpdateResult, ModrinthVersionType, ModrinthVersionsFromHashesRequest,
         ModrinthVersionsFromHashesResponse
     },
@@ -325,6 +326,33 @@ impl<'a> MetadataItem for ModrinthSearchMetadataItem<'a> {
 
     fn state(&self, states: &mut MetadataManagerStates) -> MetaStateWrapper<Self::T> {
         states.modrinth_search.entry(self.0.clone()).or_default().clone()
+    }
+
+    fn deserialize(bytes: &[u8]) -> Result<Self::T, MetaLoadError> {
+        Ok(serde_json::from_slice(bytes)?)
+    }
+}
+
+#[derive(Debug)]
+pub struct ModrinthServerSearchMetadataItem<'a>(pub &'a ModrinthServerSearchRequest);
+
+impl<'a> MetadataItem for ModrinthServerSearchMetadataItem<'a> {
+    type T = ModrinthServerSearchResult;
+
+    fn request(&self, client: &reqwest::Client) -> RequestBuilder {
+        client.get(MODRINTH_SERVER_SEARCH_URL).query(self.0)
+    }
+
+    fn host(&self) -> &str {
+        parse_host(MODRINTH_SERVER_SEARCH_URL)
+    }
+
+    fn expires(&self) -> bool {
+        true
+    }
+
+    fn state(&self, states: &mut MetadataManagerStates) -> MetaStateWrapper<Self::T> {
+        states.modrinth_server_search.entry(self.0.clone()).or_default().clone()
     }
 
     fn deserialize(bytes: &[u8]) -> Result<Self::T, MetaLoadError> {

@@ -104,6 +104,7 @@ pub enum ModrinthProjectType {
     Modpack,
     Resourcepack,
     Shader,
+    Server,
     #[serde(other)]
     #[default]
     Other,
@@ -116,6 +117,7 @@ impl ModrinthProjectType {
             ModrinthProjectType::Modpack => "modpack",
             ModrinthProjectType::Resourcepack => "resourcepack",
             ModrinthProjectType::Shader => "shader",
+            ModrinthProjectType::Server => "server",
             ModrinthProjectType::Other => "other",
         }
     }
@@ -355,4 +357,81 @@ pub struct ModrinthGalleryImage {
     pub featured: bool,
     pub title: Option<Arc<str>>,
     pub description: Option<Arc<str>>,
+}
+
+pub const MODRINTH_SERVER_SEARCH_URL: &str = "https://api.modrinth.com/v3/search";
+
+#[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct ModrinthServerSearchRequest {
+    pub query: Option<Arc<str>>,
+    pub facets: Option<Arc<str>>,
+    pub index: ModrinthSearchIndex,
+    pub offset: usize,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModrinthServerSearchResult {
+    pub hits: Arc<[ModrinthServerHit]>,
+    pub total_hits: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModrinthServerHit {
+    pub project_id: Arc<str>,
+    pub name: Option<Arc<str>>,
+    pub summary: Option<Arc<str>>,
+    pub icon_url: Option<Arc<str>>,
+    pub author: Arc<str>,
+    pub display_categories: Option<Arc<[Ustr]>>,
+    pub downloads: u64,
+    pub follows: u64,
+    pub game_versions: Option<Arc<[Arc<str>]>>,
+    pub minecraft_server: Option<ModrinthMinecraftServer>,
+    pub minecraft_java_server: Option<ModrinthJavaServer>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModrinthMinecraftServer {
+    pub max_players: Option<u32>,
+    pub country: Option<Arc<str>>,
+    pub region: Option<Arc<str>>,
+    pub languages: Option<Arc<[Arc<str>]>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModrinthJavaServer {
+    pub address: Arc<str>,
+    pub content: ModrinthServerContent,
+    pub ping: Option<ModrinthServerPing>,
+    pub verified_plays_2w: Option<u64>,
+    pub verified_plays_4w: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ModrinthServerContent {
+    Vanilla {
+        #[serde(default)]
+        supported_game_versions: Vec<Arc<str>>,
+        recommended_game_version: Option<Arc<str>>,
+    },
+    Modpack {
+        version_id: Arc<str>,
+        project_id: Arc<str>,
+        project_name: Arc<str>,
+        project_icon: Option<Arc<str>>,
+    },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModrinthServerPing {
+    pub data: Option<ModrinthServerPingData>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModrinthServerPingData {
+    pub version_name: Option<Arc<str>>,
+    pub players_online: i64,
+    pub players_max: i64,
 }

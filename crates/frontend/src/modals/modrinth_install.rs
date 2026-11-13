@@ -48,6 +48,7 @@ struct InstallDialog {
 
     fixed_minecraft_version: Option<&'static str>,
     minecraft_version_select_state: Option<Entity<SelectState<SearchableVec<SharedString>>>>,
+    servers: Arc<[bridge::install::InstallServer]>,
 
     force_target_loader: bool,
     target_loader: Option<Loader>,
@@ -63,6 +64,19 @@ pub fn open(
     project_id: Arc<str>,
     project_type: ModrinthProjectType,
     install_for: Option<InstanceID>,
+    data: &DataEntities,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open_with_servers(name, project_id, project_type, install_for, Arc::new([]), data, window, cx);
+}
+
+pub fn open_with_servers(
+    name: SharedString,
+    project_id: Arc<str>,
+    project_type: ModrinthProjectType,
+    install_for: Option<InstanceID>,
+    servers: Arc<[bridge::install::InstallServer]>,
     data: &DataEntities,
     window: &mut Window,
     cx: &mut App,
@@ -84,9 +98,10 @@ pub fn open(
         FrontendMetadataResult::Loading => {
             let data = data.clone();
             let name = name.clone();
+            let servers = servers.clone();
             let _subscription = window.observe(&project_versions, cx, move |_, window, cx| {
                 window.close_all_dialogs(cx);
-                open(name.clone(), project_id.clone(), project_type, install_for, &data, window, cx);
+                open_with_servers(name.clone(), project_id.clone(), project_type, install_for, servers.clone(), &data, window, cx);
             });
             window.open_dialog(cx, move |dialog, _, _| {
                 let _ = &_subscription;
@@ -194,6 +209,7 @@ pub fn open(
                     install_dependencies: true,
                     mod_version_select_state: None,
                     last_selected_loader: None,
+                    servers: servers.clone(),
                 };
                 install_dialog.show(window, cx);
             } else {
@@ -256,6 +272,7 @@ pub fn open(
                     install_dependencies: true,
                     mod_version_select_state: None,
                     last_selected_loader: None,
+                    servers: servers.clone(),
                 };
                 install_dialog.show(window, cx);
             }
@@ -268,7 +285,7 @@ pub fn open(
                     alive.await_notification().await;
                     _ = cx.update(|window, cx| {
                         window.close_all_dialogs(cx);
-                        open(name.clone(), project_id.clone(), project_type, install_for, &data, window, cx);
+                        open_with_servers(name.clone(), project_id.clone(), project_type, install_for, servers.clone(), &data, window, cx);
                     });
                 })
             } else {
@@ -410,7 +427,7 @@ impl InstallDialog {
                         ModrinthProjectType::Modpack => RelativePath::new("mods").join(&*install_file.filename),
                         ModrinthProjectType::Resourcepack => RelativePath::new("resourcepacks").join(&*install_file.filename),
                         ModrinthProjectType::Shader => RelativePath::new("shaderpacks").join(&*install_file.filename),
-                        ModrinthProjectType::Other => {
+                        ModrinthProjectType::Other | ModrinthProjectType::Server => {
                             window.push_notification((NotificationType::Error, t::instance::content::install::unable_install_other()), cx);
                             return;
                         },
@@ -480,7 +497,8 @@ impl InstallDialog {
                         target,
                         loader,
                         minecraft_version: selected_minecraft_version.as_str().into(),
-                        files: files.into(),
+                        servers: this.servers.clone(),
+                    files: files.into(),
                     };
 
                     window.close_dialog(cx);
@@ -497,7 +515,7 @@ impl InstallDialog {
             ModrinthProjectType::Modpack => t::instance::content::install::new_instance_with::modpack(),
             ModrinthProjectType::Resourcepack => t::instance::content::install::new_instance_with::resourcepack(),
             ModrinthProjectType::Shader => t::instance::content::install::new_instance_with::shader(),
-            ModrinthProjectType::Other => t::instance::content::install::new_instance_with::file(),
+            ModrinthProjectType::Other | ModrinthProjectType::Server => t::instance::content::install::new_instance_with::file(),
         };
 
         v_flex()
@@ -749,7 +767,7 @@ impl InstallDialog {
             ModrinthProjectType::Modpack => format!("{}: ", t::instance::content::version::modpack()),
             ModrinthProjectType::Resourcepack => format!("{}: ", t::instance::content::version::resourcepack()),
             ModrinthProjectType::Shader => format!("{}: ", t::instance::content::version::shader()),
-            ModrinthProjectType::Other => format!("{}: ", t::instance::content::version::file()),
+            ModrinthProjectType::Other | ModrinthProjectType::Server => format!("{}: ", t::instance::content::version::file()),
         };
 
         Select::new(mod_version_select_state).title_prefix(mod_version_prefix)

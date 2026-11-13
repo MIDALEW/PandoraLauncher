@@ -218,6 +218,14 @@ impl BackendState {
             WatchTarget::InvalidInstanceDir => {
                 true
             },
+            WatchTarget::ServersDir => {
+                // Server folders are managed like instance folders
+                true
+            },
+            WatchTarget::ServerDir { .. } => {
+                // Server directory content (mods/plugins) is reloaded by the frontend
+                true
+            },
             WatchTarget::InstanceWorldDir { id } => {
                 after_debounce_effects.world_changes.entry(id)
                     .or_insert_with(FolderChanges::no_changes)
@@ -325,6 +333,46 @@ impl BackendState {
                     let instance = self.load_instance_from_path(path, false, true);
                     if instance.is_none() {
                         self.file_watching.write().watch_filesystem(path.clone(), WatchTarget::InvalidInstanceDir);
+                    }
+                }
+            },
+            WatchTarget::ServersDir => {
+                if path.is_dir() {
+                    let Some(file_name) = path.file_name() else {
+                        return;
+                    };
+                    if file_name.as_encoded_bytes()[0] == b'.' {
+                        return;
+                    }
+
+                    let id = self.servers.lock().load(path.to_path_buf());
+                    if let Ok(id) = id {
+                        self.send_server_instance_added(id);
+                        self.file_watching.write().watch_filesystem(path.clone(), WatchTarget::ServerDir { id });
+                    } else {
+                        log::warn!("Unable to load server instance from {:?}", path);
+                    }
+                }
+            },
+            WatchTarget::ServerDir { id } => {
+                let Some(file_name) = path.file_name() else {
+                    return;
+                };
+                if file_name == "info_v1.json" {
+                    let changed = self.servers.lock().get_mut(id).map(|instance| {
+                        instance.configuration.mark_changed();
+                    }).is_some();
+                    if changed {
+                        _ = self.send_server_instance_summary(id).await;
+                    } else {
+                        let id = self.servers.lock().load(path.to_path_buf());
+                        if let Ok(id) = id {
+                            self.send_server_instance_added(id);
+                        }
+                    }
+                } else if file_name == "stats_v1.json" {
+                    if let Some(instance) = self.servers.lock().get_mut(id) {
+                        instance.stats.mark_changed();
                     }
                 }
             },
@@ -449,6 +497,19 @@ impl BackendState {
                     self.remove_instance(id);
                     self.file_watching.write().watch_filesystem(parent_path.into(), WatchTarget::InvalidInstanceDir);
                 }
+            },
+            WatchTarget::ServerDir { id } => {
+                let Some(file_name) = path.file_name() else {
+                    return;
+                };
+                if file_name == "info_v1.json" {
+                    let _ = self.servers.lock().remove(id);
+                    self.send.send(MessageToFrontend::ServerInstanceRemoved { id });
+                    self.file_watching.write().watch_filesystem(parent_path.into(), WatchTarget::ServersDir);
+                }
+            },
+            WatchTarget::ServersDir => {
+                // The servers directory itself was removed; instances are reloaded on next start
             },
             WatchTarget::InstanceDotMinecraftDir { id } => {
                 let Some(file_name) = path.file_name() else {

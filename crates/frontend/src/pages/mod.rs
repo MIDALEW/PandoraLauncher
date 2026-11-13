@@ -1,4 +1,5 @@
 pub mod instance;
+pub mod server_instance;
 pub mod import;
 pub mod instances_page;
 pub mod curseforge_page;

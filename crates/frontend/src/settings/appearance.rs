@@ -58,6 +58,21 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
                 searched_items: None
             },
             SettingGroup {
+                title: Some(t::settings::appearance::theme::color_overrides),
+                items: vec![
+                    SettingItem {
+                        title: t::settings::appearance::theme::color_overrides,
+                        description: t::settings::appearance::theme::color_overrides_desc,
+                        widget: SettingItemWidget::FullWidth(Rc::new({
+                            let editor = cx.new(|cx| crate::settings::theme_colors::ThemeColorsEditor::new(window, cx));
+                            move |_, _| editor.clone().into_any_element()
+                        })),
+                        ..Default::default()
+                    },
+                ].into(),
+                searched_items: None
+            },
+            SettingGroup {
                 title: Some(t::settings::appearance::window),
                 items: vec![
                     SettingItem {

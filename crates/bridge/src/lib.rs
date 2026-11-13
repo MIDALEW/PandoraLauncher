@@ -12,4 +12,5 @@ pub mod manual_download;
 pub mod notify_signal;
 pub mod quit;
 pub mod safe_path;
+pub mod server;
 pub mod serial;

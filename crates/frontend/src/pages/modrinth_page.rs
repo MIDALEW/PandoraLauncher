@@ -8,7 +8,7 @@ use gpui_component::{
 };
 use rustc_hash::FxHashMap;
 use schema::{content::{ContentInstallReason, ContentSource}, loader::Loader, modrinth::{
-    ModrinthHit, ModrinthProjectType, ModrinthSearchIndex, ModrinthSearchRequest, ModrinthSearchResult, ModrinthSideRequirement
+    ModrinthHit, ModrinthProjectType, ModrinthSearchIndex, ModrinthSearchRequest, ModrinthSearchResult, ModrinthServerHit, ModrinthServerSearchRequest, ModrinthServerSearchResult, ModrinthSideRequirement
 }};
 use ustr::Ustr;
 use strum::IntoEnumIterator;
@@ -22,6 +22,7 @@ use crate::{
 pub struct ModrinthSearchPage {
     data: DataEntities,
     hits: Vec<ModrinthHit>,
+    server_hits: Vec<ModrinthServerHit>,
     install_for: Option<InstanceID>,
     filter_version: Option<Ustr>,
     loading: Option<Subscription>,
@@ -202,6 +203,7 @@ impl ModrinthSearchPage {
         let mut page = Self {
             data: data.clone(),
             hits: Vec::new(),
+            server_hits: Vec::new(),
             install_for,
             filter_version,
             loading: None,
@@ -258,6 +260,9 @@ impl ModrinthSearchPage {
             return;
         }
         InterfaceConfig::get_mut(cx).modrinth_page_project_type = project_type;
+        self.hits.clear();
+        self.server_hits.clear();
+        self.total_hits = 1;
         self.filter_categories.clear();
         self.search_state.update(cx, |state, cx| {
             let placeholder = match project_type {
@@ -265,6 +270,7 @@ impl ModrinthSearchPage {
                 ModrinthProjectType::Modpack => t::instance::content::search::modpack(),
                 ModrinthProjectType::Resourcepack => t::instance::content::search::resourcepack(),
                 ModrinthProjectType::Shader => t::instance::content::search::shader(),
+                ModrinthProjectType::Server => t::instance::servers(),
                 ModrinthProjectType::Other => t::common::search(),
             };
             state.set_placeholder(placeholder, window, cx)
@@ -338,20 +344,34 @@ impl ModrinthSearchPage {
         let filter_project_type = config.modrinth_page_project_type;
         let modrinth_filter_version = config.content_filter_version;
 
+        let is_servers = filter_project_type == ModrinthProjectType::Server;
+
         let project_type = match filter_project_type {
             ModrinthProjectType::Mod | ModrinthProjectType::Other => "mod",
             ModrinthProjectType::Modpack => "modpack",
             ModrinthProjectType::Resourcepack => "resourcepack",
             ModrinthProjectType::Shader => "shader",
+            ModrinthProjectType::Server => "minecraft_java_server",
         };
 
-        let offset = if self.pending_clear { 0 } else { self.hits.len() };
+        let offset = if self.pending_clear {
+            0
+        } else if is_servers {
+            self.server_hits.len()
+        } else {
+            self.hits.len()
+        };
 
-        let mut facets = format!("[[\"project_type={}\"]", project_type);
+        let mut facets = if is_servers {
+            "[[\"project_types:minecraft_java_server\"]".to_string()
+        } else {
+            format!("[[\"project_type={}\"]", project_type)
+        };
 
         let is_mod = filter_project_type == ModrinthProjectType::Mod || filter_project_type == ModrinthProjectType::Modpack;
-        if is_mod && let Some(filter_version) = self.filter_version && modrinth_filter_version {
-            facets.push_str(",[\"versions=");
+        let is_version_filterable = is_mod || is_servers;
+        if is_version_filterable && let Some(filter_version) = self.filter_version && modrinth_filter_version {
+            facets.push_str(if is_servers { ",[\"game_versions=" } else { ",[\"versions=" });
             facets.push_str(&filter_version);
             facets.push_str("\"]");
         }
@@ -391,6 +411,75 @@ impl ModrinthSearchPage {
         }
 
         facets.push(']');
+
+        if is_servers {
+            let request = ModrinthServerSearchRequest {
+                query,
+                facets: Some(facets.into()),
+                index: self.sort_option,
+                offset,
+                limit: 20,
+            };
+
+            let data = FrontendMetadata::request(&self.data.metadata, MetadataRequest::ModrinthServerSearch(request), cx);
+
+            let result: FrontendMetadataResult<ModrinthServerSearchResult> = data.read(cx).result();
+            match result {
+                FrontendMetadataResult::Loading => {
+                    let subscription = cx.observe(&data, |page, data, cx| {
+                        let result: FrontendMetadataResult<ModrinthServerSearchResult> = data.read(cx).result();
+                        match result {
+                            FrontendMetadataResult::Loading => {},
+                            FrontendMetadataResult::Loaded(result) => {
+                                if !page.pending_reload {
+                                    page.apply_server_search_data(result);
+                                }
+                                page.loading = None;
+                                cx.notify();
+                            },
+                            FrontendMetadataResult::Error(shared_string, alive) => {
+                                page.search_error = Some(shared_string);
+                                page.loading = None;
+
+                                if let Some(alive) = alive {
+                                    page._meta_reload_task = cx.spawn(async move |page, cx| {
+                                        alive.await_notification().await;
+                                        let _ = page.update(cx, |page, cx| {
+                                            page.load_more(cx);
+                                            cx.notify();
+                                        });
+                                    });
+                                }
+
+                                cx.notify();
+                            },
+                        }
+                        if page.pending_reload {
+                            page.reload(cx);
+                        }
+                    });
+                    self.loading = Some(subscription);
+                },
+                FrontendMetadataResult::Loaded(result) => {
+                    self.apply_server_search_data(result);
+                },
+                FrontendMetadataResult::Error(shared_string, alive) => {
+                    self.search_error = Some(shared_string);
+                    self.loading = None;
+
+                    if let Some(alive) = alive {
+                        self._meta_reload_task = cx.spawn(async move |page, cx| {
+                            alive.await_notification().await;
+                            let _ = page.update(cx, |page, cx| {
+                                page.load_more(cx);
+                            });
+                        });
+                    }
+                },
+            }
+
+            return;
+        }
 
         let request = ModrinthSearchRequest {
             query,
@@ -458,6 +547,24 @@ impl ModrinthSearchPage {
         }
     }
 
+    fn apply_server_search_data(&mut self, search_result: &ModrinthServerSearchResult) {
+        if self.pending_clear {
+            self.pending_clear = false;
+            self.server_hits.clear();
+            self.total_hits = 1;
+            self._delayed_clear_task = Task::ready(());
+        }
+
+        self.server_hits.extend(search_result.hits.iter().map(|hit| {
+            let mut hit = hit.clone();
+            if let Some(summary) = hit.summary {
+                hit.summary = Some(summary.replace("\n", " ").into());
+            }
+            hit
+        }));
+        self.total_hits = search_result.total_hits;
+    }
+
     fn apply_search_data(&mut self, search_result: &ModrinthSearchResult) {
         if self.pending_clear {
             self.pending_clear = false;
@@ -476,11 +583,164 @@ impl ModrinthSearchPage {
         self.total_hits = search_result.total_hits;
     }
 
+    fn render_server_hit(&self, hit: &ModrinthServerHit, index: usize, theme: &gpui_component::Theme, _cx: &mut Context<Self>) -> Div {        let image = if let Some(icon_url) = &hit.icon_url
+            && !icon_url.is_empty()
+        {
+            gpui::img(SharedUri::from(icon_url))
+                .with_fallback(|| Skeleton::new().rounded_lg().size_16().into_any_element())
+        } else {
+            gpui::img(ImageSource::Resource(Resource::Embedded(
+                "images/default_mod.png".into(),
+            )))
+        };
+
+        let name = hit.name.as_ref().map(Arc::clone).map(SharedString::new).unwrap_or_else(|| t::instance::content::unnamed().into());
+        let author = t::instance::content::by(&hit.author);
+        let author_line = div().text_color(theme.muted_foreground).text_sm().pb_px().child(author);
+        let description = hit
+            .summary
+            .clone()
+            .map(SharedString::new)
+            .unwrap_or(t::instance::content::no_description().into());
+
+        let mut players: Option<(i64, i64)> = None;
+        if let Some(java) = &hit.minecraft_java_server
+            && let Some(ping) = &java.ping
+            && let Some(data) = &ping.data
+        {
+            players = Some((data.players_online, data.players_max));
+        }
+        let players_element = match players {
+            Some((online, max)) => h_flex().gap_1().child(PandoraIcon::Users).child(t::modrinth::servers::players_online(online, max)),
+            None => h_flex().gap_1().child(PandoraIcon::Users).child(t::modrinth::servers::offline()),
+        };
+
+        let game_versions = hit.game_versions.iter().flat_map(|versions| {
+            versions.iter().take(3).map(|version| {
+                div().text_color(theme.muted_foreground).text_sm().child(SharedString::from(version.to_string()))
+            })
+        });
+
+        let address = hit.minecraft_java_server.as_ref().map(|java| java.address.as_ref()).unwrap_or("");
+        let server_line = h_flex().gap_1().text_sm().text_color(theme.muted_foreground)
+            .child(PandoraIcon::Globe)
+            .child(div().overflow_x_hidden().whitespace_nowrap().child(SharedString::from(address)));
+
+        let categories = hit.display_categories.iter().flat_map(|categories| {
+            categories.iter().filter_map(|category| {
+                if category == "minecraft" {
+                    return None;
+                }
+
+                let icon = icon_for(category).unwrap_or("icons/diamond.svg");
+                let icon = Icon::empty().path(icon);
+                let translated_category = t::modrinth::category::get(category, false)
+                    .map(SharedString::from)
+                    .unwrap_or_else(|| SharedString::from(category.to_string()));
+                Some(h_flex().gap_1().child(icon).child(translated_category))
+            })
+        });
+
+        let open_project_page = {
+            let project_id = hit.project_id.clone();
+            move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                let url = format!("https://modrinth.com/servers/{}", project_id);
+                cx.open_url(&url);
+            }
+        };
+
+        let verified_plays = hit.minecraft_java_server.as_ref().and_then(|java| java.verified_plays_2w).unwrap_or(0);
+        let install_button = Button::new(("install-server", index))
+            .label(t::modrinth::servers::install())
+            .icon(PandoraIcon::Download)
+            .with_variant(ButtonVariant::Success)
+            .on_click({
+                let data = self.data.clone();
+                let server_hit = hit.clone();
+                move |_, window, cx| {
+                    cx.stop_propagation();
+                    crate::modals::server_install::open(server_hit.clone(), &data, window, cx);
+                }
+            });
+
+        let item = h_flex()
+            .rounded_lg()
+            .px_4()
+            .py_2()
+            .gap_4()
+            .h_32()
+            .bg(theme.background)
+            .border_color(theme.border)
+            .border_1()
+            .size_full()
+            .child(image.rounded_lg().size_16().min_w_16().min_h_16())
+            .child(
+                v_flex()
+                    .id(("open-server", index))
+                    .h(px(104.0))
+                    .flex_grow(1.0)
+                    .gap_1()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .on_click(open_project_page)
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_end()
+                            .line_clamp(1)
+                            .text_lg()
+                            .child(name)
+                            .child(author_line),
+                    )
+                    .child(
+                        div()
+                            .text_decoration_0()
+                            .flex_auto()
+                            .line_height(px(20.0))
+                            .line_clamp(2)
+                            .child(description),
+                    )
+                    .child(
+                        h_flex()
+                            .text_decoration_0()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .gap_2p5()
+                            .children(std::iter::once(players_element).chain(game_versions)),
+                    )
+                    .children(std::iter::once(server_line).chain(categories)),
+            )
+            .child(v_flex().items_end().child(h_flex().gap_1().child(PandoraIcon::Download).child(format_downloads(verified_plays))).child(install_button));
+
+        div().pl_3().pt_3().child(item)
+    }
+
     fn render_items(&mut self, visible_range: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
+        let is_servers = InterfaceConfig::get(cx).modrinth_page_project_type == ModrinthProjectType::Server;
         let mut should_load_more = false;
         let items = visible_range
             .map(|index| {
+                if is_servers {
+                    let Some(hit) = self.server_hits.get(index) else {
+                        if let Some(search_error) = self.search_error.clone() {
+                            return div()
+                                .pl_3()
+                                .pt_3()
+                                .child(ErrorAlert::new(t::instance::content::requesting_from_error("Modrinth").into(), search_error));
+                        } else {
+                            should_load_more = true;
+                            return div()
+                                .pl_3()
+                                .pt_3()
+                                .child(Skeleton::new().w_full().h(px(28.0 * 4.0)).rounded_lg());
+                        }
+                    };
+
+                    return self.render_server_hit(hit, index, &theme, cx);
+                }
+
                 let Some(hit) = self.hits.get(index) else {
                     if let Some(search_error) = self.search_error.clone() {
                         return div()
@@ -758,6 +1018,7 @@ impl PrimaryAction {
                     target: InstallTarget::Instance(instance.id),
                     loader,
                     minecraft_version,
+                    servers: [].into(),
                     files: [
                         ContentInstallFile {
                             replace_old: None,
@@ -817,10 +1078,11 @@ impl Page for ModrinthSearchPage {
 
 impl Render for ModrinthSearchPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let can_load_more = self.total_hits > self.hits.len();
+        let can_load_more = self.total_hits > if InterfaceConfig::get(cx).modrinth_page_project_type == ModrinthProjectType::Server { self.server_hits.len() } else { self.hits.len() };
         let scroll_handle = self.scroll_handle.clone();
 
-        let item_count = self.hits.len() + if can_load_more || self.search_error.is_some() { 1 } else { 0 };
+        let hits_len = if InterfaceConfig::get(cx).modrinth_page_project_type == ModrinthProjectType::Server { self.server_hits.len() } else { self.hits.len() };
+        let item_count = hits_len + if can_load_more || self.search_error.is_some() { 1 } else { 0 };
 
         if let Some(content_states) = &self.content_states {
             content_states.observe_all();
@@ -899,11 +1161,15 @@ impl Render for ModrinthSearchPage {
             .child(selection_button("shaders", filter_project_type == ModrinthProjectType::Shader)
                 .label(t::instance::content::shaders())
             )
+            .child(selection_button("servers", filter_project_type == ModrinthProjectType::Server)
+                .label(t::instance::servers())
+            )
             .on_click(cx.listener(|page, clicked: &Vec<usize>, window, cx| match clicked[0] {
                 0 => page.set_project_type(ModrinthProjectType::Mod, window, cx),
                 1 => page.set_project_type(ModrinthProjectType::Modpack, window, cx),
                 2 => page.set_project_type(ModrinthProjectType::Resourcepack, window, cx),
                 3 => page.set_project_type(ModrinthProjectType::Shader, window, cx),
+                4 => page.set_project_type(ModrinthProjectType::Server, window, cx),
                 _ => {},
             }));
 
@@ -932,6 +1198,7 @@ impl Render for ModrinthSearchPage {
             ModrinthProjectType::Modpack => FILTER_MODPACK_CATEGORIES,
             ModrinthProjectType::Resourcepack => FILTER_RESOURCEPACK_CATEGORIES,
             ModrinthProjectType::Shader => FILTER_SHADERPACK_CATEGORIES,
+            ModrinthProjectType::Server => FILTER_SERVER_CATEGORIES,
             ModrinthProjectType::Other => &[],
         };
 
@@ -998,8 +1265,10 @@ impl Render for ModrinthSearchPage {
             .into_any_element();
 
 
-        let is_mod = filter_project_type == ModrinthProjectType::Mod || filter_project_type == ModrinthProjectType::Modpack;
-        let filter_version_toggle = if is_mod && let Some(filter_version) = self.filter_version {
+        let is_version_filterable = filter_project_type == ModrinthProjectType::Mod
+            || filter_project_type == ModrinthProjectType::Modpack
+            || filter_project_type == ModrinthProjectType::Server;
+        let filter_version_toggle = if is_version_filterable && let Some(filter_version) = self.filter_version {
             let title = format!("{}: {}", t::instance::version(), filter_version);
             Some(selection_button("filter_version", InterfaceConfig::get(cx).content_filter_version)
                 .label(title)
@@ -1131,6 +1400,16 @@ const FILTER_RESOURCEPACK_CATEGORIES: &[&'static str] = &[
     "tweaks",
     "utility",
     "vanilla-like",
+];
+
+const FILTER_SERVER_CATEGORIES: &[&'static str] = &[
+    "adventure",
+    "economy",
+    "magic",
+    "optimization",
+    "quests",
+    "social",
+    "technology",
 ];
 
 const FILTER_SHADERPACK_CATEGORIES: &[&'static str] = &[

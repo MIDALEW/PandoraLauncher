@@ -57,6 +57,9 @@ pub enum PageType {
     InstancePage {
         name: SharedString,
     },
+    ServerInstance {
+        name: SharedString,
+    },
 }
 
 impl PageType {
@@ -86,6 +89,12 @@ impl PageType {
                 InstanceEntries::find_title_by_name(&data.instances, name, cx)
                     .unwrap_or_else(|| name.clone())
             },
+            PageType::ServerInstance { name } => {
+                data.servers.read(cx).entries.values()
+                    .find(|entry| entry.read(cx).name == *name)
+                    .map(|entry| entry.read(cx).name.clone())
+                    .unwrap_or_else(|| name.clone())
+            },
         }
     }
 }
@@ -101,6 +110,7 @@ pub enum LauncherPage {
     Syncing(Entity<SyncingPage>),
     ModrinthProject(Entity<ModrinthProjectPage>),
     InstancePage(Entity<InstancePage>),
+    ServerInstance(Entity<crate::pages::server_instance::page::ServerInstancePage>),
 }
 
 impl LauncherPage {
@@ -121,6 +131,7 @@ impl LauncherPage {
             LauncherPage::Syncing(entity) => process(entity, window, cx),
             LauncherPage::ModrinthProject(entity) => process(entity, window, cx),
             LauncherPage::InstancePage(entity) => process(entity, window, cx),
+            LauncherPage::ServerInstance(entity) => process(entity, window, cx),
         };
 
         let config = InterfaceConfig::get(cx);
@@ -343,6 +354,15 @@ impl LauncherUI {
 
                 Ok(LauncherPage::InstancePage(cx.new(|cx| {
                     InstancePage::new(id, data, window, cx)
+                })))
+            },
+            PageType::ServerInstance { ref name } => {
+                let Some(id) = crate::entity::server::ServerInstances::find_id_by_name(&data.servers, name, cx) else {
+                    return Err(PageType::Instances);
+                };
+
+                Ok(LauncherPage::ServerInstance(cx.new(|cx| {
+                    crate::pages::server_instance::page::ServerInstancePage::new(id, data, window, cx)
                 })))
             },
         }

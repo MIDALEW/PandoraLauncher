@@ -568,7 +568,8 @@ impl CurseforgeSearchPage {
                                             target: InstallTarget::Instance(instance.id),
                                             loader,
                                             minecraft_version,
-                                            files: [
+                                            servers: [].into(),
+                    files: [
                                                 ContentInstallFile {
                                                     replace_old: None,
                                                     path: bridge::install::ContentInstallPath::Automatic,

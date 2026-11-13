@@ -1167,6 +1167,62 @@ fn load_world_summary(path: &Path) -> anyhow::Result<InstanceWorldSummary> {
     })
 }
 
+pub(crate) fn add_servers_to_dat(server_dat_path: &Path, servers: &[bridge::install::InstallServer]) -> anyhow::Result<()> {
+    if servers.is_empty() {
+        return Ok(());
+    }
+
+    let mut nbt = if server_dat_path.is_file() {
+        let raw = std::fs::read(server_dat_path)?;
+        let mut data = raw.as_slice();
+        nbt::decode::read_named(&mut data)?
+    } else {
+        nbt::NBT::new()
+    };
+
+    let has_list = nbt
+        .as_compound()
+        .map(|compound| compound.find_list("servers", nbt::TAG_COMPOUND_ID).is_some())
+        .unwrap_or(false);
+    if !has_list {
+        nbt.as_compound_mut().context("Unable to get root compound")?.create_list("servers", nbt::TAG_COMPOUND_ID);
+    }
+
+    let existing: Vec<String> = if let Some(compound) = nbt.as_compound() {
+        match compound.find_list("servers", nbt::TAG_COMPOUND_ID) {
+            Some(list) => list
+                .iter()
+                .filter_map(|entry| entry.as_compound()?.find_string("ip").map(|ip| ip.as_str().to_string()))
+                .collect(),
+            None => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+
+    let mut changed = false;
+    for server in servers {
+        if existing.iter().any(|ip| ip.as_str() == &*server.address) {
+            continue;
+        }
+
+        let mut root = nbt.as_compound_mut().context("Unable to get root compound")?;
+        let mut list = root.find_list_mut("servers", nbt::TAG_COMPOUND_ID).context("Unable to get servers list")?;
+        let mut entry = list.create_compound();
+        entry.insert_string("name", server.name.to_string());
+        entry.insert_string("ip", server.address.to_string());
+        entry.insert_byte("acceptTextures", 1);
+        changed = true;
+    }
+
+    if changed {
+        let bytes = nbt::encode::write_named(&nbt);
+        crate::fs::write_safe(server_dat_path, &bytes)?;
+    }
+
+    Ok(())
+}
+
 fn load_servers_summary(server_dat_path: &Path, backend: &Arc<BackendState>, version: Ustr, instance: InstanceID) -> anyhow::Result<Vec<InstanceServerSummary>> {
     let raw = std::fs::read(server_dat_path)?;
 

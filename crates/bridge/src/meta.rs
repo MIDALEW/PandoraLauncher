@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use schema::{curseforge::{CurseforgeChangelogRequest, CurseforgeChangelogResult, CurseforgeGetModFilesRequest, CurseforgeGetModFilesResult, CurseforgeSearchRequest, CurseforgeSearchResult}, fabric_loader_manifest::FabricLoaderManifest, forge::{ForgeMavenManifest, NeoforgeMavenManifest}, modrinth::{ModrinthChangelogRequest, ModrinthChangelogResult, ModrinthProjectRequest, ModrinthProjectResult, ModrinthProjectVersionsRequest, ModrinthProjectVersionsResult, ModrinthSearchRequest, ModrinthSearchResult}, version_manifest::MinecraftVersionManifest};
+use schema::{curseforge::{CurseforgeChangelogRequest, CurseforgeChangelogResult, CurseforgeGetModFilesRequest, CurseforgeGetModFilesResult, CurseforgeSearchRequest, CurseforgeSearchResult}, fabric_loader_manifest::FabricLoaderManifest, forge::{ForgeMavenManifest, NeoforgeMavenManifest}, modrinth::{ModrinthChangelogRequest, ModrinthChangelogResult, ModrinthProjectRequest, ModrinthProjectResult, ModrinthProjectVersionsRequest, ModrinthProjectVersionsResult, ModrinthSearchRequest, ModrinthSearchResult, ModrinthServerSearchRequest, ModrinthServerSearchResult}, version_manifest::MinecraftVersionManifest};
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MetadataRequest {
@@ -9,6 +9,7 @@ pub enum MetadataRequest {
     ForgeMavenManifest,
     NeoforgeMavenManifest,
     ModrinthSearch(ModrinthSearchRequest),
+    ModrinthServerSearch(ModrinthServerSearchRequest),
     ModrinthProjectVersions(ModrinthProjectVersionsRequest),
     ModrinthProject(ModrinthProjectRequest),
     ModrinthChangelog(ModrinthChangelogRequest),
@@ -24,6 +25,7 @@ pub enum MetadataResult {
     ForgeMavenManifest(Arc<ForgeMavenManifest>),
     NeoforgeMavenManifest(Arc<NeoforgeMavenManifest>),
     ModrinthSearchResult(Arc<ModrinthSearchResult>),
+    ModrinthServerSearchResult(Arc<ModrinthServerSearchResult>),
     ModrinthProjectVersionsResult(Arc<ModrinthProjectVersionsResult>),
     ModrinthProjectResult(Arc<ModrinthProjectResult>),
     ModrinthChangelogResult(Arc<ModrinthChangelogResult>),

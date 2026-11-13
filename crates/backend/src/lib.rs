@@ -27,6 +27,7 @@ mod mod_metadata;
 mod id_slab;
 mod persistent;
 mod quickplay_presets;
+mod server;
 mod server_list_pinger;
 mod shortcut;
 mod skin_manager;

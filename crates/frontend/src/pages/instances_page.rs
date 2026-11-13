@@ -1,16 +1,21 @@
 use bridge::handle::BackendHandle;
 use gpui::{prelude::*, *};
 use gpui_component::{
-    IndexPath, button::{Button, ButtonVariants}, h_flex, select::{Select, SelectDelegate, SelectEvent, SelectItem, SelectState}, table::{DataTable, TableState}
+    IndexPath, button::{Button, ButtonVariants}, h_flex, select::{Select, SelectDelegate, SelectEvent, SelectItem, SelectState}, table::{DataTable, TableState}, v_flex
 };
 use strum::IntoEnumIterator;
 
 use crate::{
-    component::{instance_list::InstanceList, named_dropdown::{NamedDropdown, NamedDropdownItem}}, entity::{DataEntities, instance::InstanceEntries, metadata::FrontendMetadata}, icon::PandoraIcon, interface_config::{InstancesViewMode, InterfaceConfig}, pages::page::Page,
+    component::{instance_list::InstanceList, named_dropdown::{NamedDropdown, NamedDropdownItem}, server_list::ServerList},
+    entity::{DataEntities, instance::InstanceEntries, metadata::FrontendMetadata},
+    icon::PandoraIcon,
+    interface_config::{InstancesViewMode, InterfaceConfig},
+    pages::page::Page,
 };
 
 pub struct InstancesPage {
     instance_table: Entity<TableState<InstanceList>>,
+    servers: Entity<ServerList>,
     view_dropdown: Entity<SelectState<NamedDropdown<InstancesViewMode>>>,
 
     metadata: Entity<FrontendMetadata>,
@@ -38,8 +43,11 @@ impl InstancesPage {
             InterfaceConfig::get_mut(cx).instances_view_mode = *view;
         }).detach();
 
+        let servers = ServerList::create(data, window, cx);
+
         Self {
             instance_table,
+            servers,
             view_dropdown,
             metadata: data.metadata.clone(),
             instances: data.instances.clone(),
@@ -80,7 +88,20 @@ impl Render for InstancesPage {
                 let cards = self.instance_table.update(cx, |table, cx| {
                     table.delegate().render_cards(cx)
                 });
-                div().size_full().p_4().child(cards).into_any_element()
+                let servers_present = !self.servers.read(cx).items.is_empty();
+                let servers = if servers_present {
+                    let children = self.servers.update(cx, |servers, cx| servers.render_cards(cx));
+                    Some(crate::component::instance_list::InstanceList::render_card_group(t::server::title().into(), children, cx, None))
+                } else {
+                    None
+                };
+                v_flex()
+                    .size_full()
+                    .p_4()
+                    .gap_2()
+                    .when_some(servers, |this, servers| this.child(servers))
+                    .child(cards)
+                    .into_any_element()
             },
             InstancesViewMode::List => {
                 DataTable::new(&self.instance_table).bordered(false).into_any_element()

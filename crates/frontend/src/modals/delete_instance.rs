@@ -103,3 +103,86 @@ pub fn open_delete_instance(
     });
 
 }
+
+/// Delete a server instance, asking for confirmation first.
+pub fn open_delete_server_instance(
+    server: Entity<crate::entity::server::ServerInstanceEntry>,
+    data: crate::entity::DataEntities,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let server_name = server.read(cx).name.clone();
+    let id = server.read(cx).id;
+    let backend_handle = data.backend_handle.clone();
+
+    let stage = Arc::new(AtomicU8::new(0));
+    let correct_name = Arc::new(AtomicBool::new(false));
+
+    let input_state = cx.new(|cx| InputState::new(window, cx));
+    let correct_name2 = correct_name.clone();
+    let name2 = server_name.clone();
+    let _input_subscription = cx.subscribe(&input_state, move |state, event: &InputEvent, cx| {
+        if let InputEvent::Change = event {
+            let value = state.read(cx).value();
+            correct_name2.store(value == name2, Ordering::Relaxed);
+        }
+    });
+
+    window.open_dialog(cx, move |dialog, _, _| {
+        let _ = &_input_subscription;
+
+        let stage_val = stage.load(Ordering::Relaxed);
+        let correct = correct_name.load(Ordering::Relaxed);
+
+        let content = match stage_val {
+            0 => {
+                v_flex()
+                    .child(Button::new("delete").label(t::instance::delete_dialog::label()).on_click({
+                        let stage = stage.clone();
+                        move |_, _, _| {
+                            stage.store(1, Ordering::Relaxed);
+                        }
+                    }))
+            },
+            1 => {
+                v_flex()
+                    .gap_2()
+                    .child(t::server::delete_warning(&server_name))
+                    .child(Button::new("confirm").label(t::instance::delete_dialog::check()).on_click({
+                        let stage = stage.clone();
+                        let input_state = input_state.clone();
+                        move |_, window, cx| {
+                            input_state.update(cx, |input_state, cx| {
+                                input_state.focus(window, cx);
+                            });
+                            stage.store(2, Ordering::Relaxed);
+                        }
+                    }))
+            },
+            2 => {
+                div()
+                    .child(t::server::delete_confirm())
+                    .child(div().h_2())
+                    .child(Input::new(&input_state).border_color(gpui::red()))
+                    .child(div().h_2())
+                    .child(Button::new("confirm").label(t::instance::delete()).danger().disabled(!correct).on_click({
+                        let backend_handle = backend_handle.clone();
+                        move |_, window, cx| {
+                            let modal_action = bridge::modal_action::ModalAction::default();
+                            backend_handle.send(bridge::message::MessageToBackend::DeleteServerInstance {
+                                id,
+                                modal_action,
+                            });
+                            window.close_all_dialogs(cx);
+                        }
+                    }))
+            },
+            _ => unreachable!(),
+        };
+
+        dialog
+            .overlay_closable(false)
+            .title(t::server::delete())
+            .child(content)
+    });
+}

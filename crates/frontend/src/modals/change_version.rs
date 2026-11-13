@@ -714,7 +714,8 @@ impl ChangeVersionDialog {
                         target: InstallTarget::Instance(instance_id),
                         loader,
                         minecraft_version,
-                        files: vec![install_file].into(),
+                        servers: [].into(),
+                    files: vec![install_file].into(),
                     };
 
                     root::change_mod_version(content_install, filename_hash, &updating, &backend_handle, window, cx);

@@ -5,18 +5,21 @@ use gpui::{App, Entity, Global};
 use parking_lot::RwLock;
 
 use crate::entity::{
-    account::AccountEntries, instance::InstanceEntries, metadata::FrontendMetadata
+    account::AccountEntries, instance::InstanceEntries, metadata::FrontendMetadata, server::{ServerInstances, ServerLogs}
 };
 
 pub mod account;
 pub mod instance;
 pub mod metadata;
+pub mod server;
 
 #[derive(Clone)]
 pub struct DataEntities {
     pub instances: Entity<InstanceEntries>,
     pub metadata: Entity<FrontendMetadata>,
     pub accounts: Entity<AccountEntries>,
+    pub servers: Entity<ServerInstances>,
+    pub server_logs: Entity<ServerLogs>,
     pub backend_handle: BackendHandle,
     pub theme_folder: Arc<Path>,
     pub panic_messages: Arc<PanicMessages>,

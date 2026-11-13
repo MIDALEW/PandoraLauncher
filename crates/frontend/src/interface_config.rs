@@ -1,4 +1,4 @@
-use std::{cmp::Ordering, io::Write, path::Path, sync::Arc, time::Duration};
+use std::{cmp::Ordering, collections::HashMap, io::Write, path::Path, sync::Arc, time::Duration};
 
 use bridge::instance::InstanceContentSummary;
 use gpui::{App, BorrowAppContext, SharedString, Task};
@@ -29,6 +29,8 @@ pub struct InterfaceConfig {
     pub font_family: Option<SharedString>,
     #[serde(default, skip_serializing_if = "schema::skip_if_none", deserialize_with = "schema::try_deserialize")]
     pub font_size: Option<i32>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty", deserialize_with = "schema::try_deserialize")]
+    pub theme_color_overrides: HashMap<String, [u8; 4]>,
 
     // Window state
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -75,6 +77,8 @@ pub struct InterfaceConfig {
     pub instance_groups_closed: FxHashSet<SharedString>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_subpage: InstanceSubpageType,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub server_subpage: crate::pages::server_instance::page::ServerSubpageType,
 
     // Content
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
@@ -178,6 +182,8 @@ impl InterfaceConfig {
             theme.font_family = holder.config.font_family.clone().unwrap_or(SharedString::new_static(DEFAULT_FONT));
             theme.font_size = gpui::px(holder.config.font_size.unwrap_or(DEFAULT_FONT_SIZE).clamp(8, 32) as f32);
             theme.scrollbar_mode = gpui_component::scroll::ScrollbarMode::Always;
+
+            crate::settings::theme_colors::apply_theme_color_overrides(theme, &holder.config.theme_color_overrides);
         });
         cx.refresh_windows();
     }
@@ -269,6 +275,7 @@ impl Default for InterfaceConfig {
             active_theme: Default::default(),
             font_family: None,
             font_size: None,
+            theme_color_overrides: HashMap::new(),
             main_window_bounds: Default::default(),
             main_page: Default::default(),
             page_path: Default::default(),
@@ -300,6 +307,7 @@ impl Default for InterfaceConfig {
             instance_group_order: Vec::new(),
             instance_groups_closed: Default::default(),
             instance_subpage: Default::default(),
+            server_subpage: Default::default(),
             collapse_capes_in_skins_page: false,
             skin_list_sort_desc: false,
             skin_list_show_3d: true,

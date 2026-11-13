@@ -15,11 +15,18 @@ pub enum InstallTarget {
 }
 
 #[derive(Debug, Clone)]
+pub struct InstallServer {
+    pub name: Arc<str>,
+    pub address: Arc<str>,
+}
+
+#[derive(Debug, Clone)]
 pub struct ContentInstall {
     pub target: InstallTarget,
     pub loader: Loader,
     pub minecraft_version: Ustr,
     pub files: Arc<[ContentInstallFile]>,
+    pub servers: Arc<[InstallServer]>,
 }
 
 #[derive(Debug, Clone)]

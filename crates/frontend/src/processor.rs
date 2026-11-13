@@ -4,7 +4,7 @@ use bridge::{instance::InstanceStatus, message::{BridgeNotificationType, Message
 use gpui::{AnyWindowHandle, App, SharedString, Window};
 use gpui_component::{notification::{Notification, NotificationType}, Root, WindowExt};
 
-use crate::{entity::{DataEntities, account::AccountEntries, instance::{ContentStates, InstanceEntries}, metadata::FrontendMetadata}, interface_config::InterfaceConfig, root::LauncherRoot};
+use crate::{entity::{DataEntities, account::AccountEntries, instance::{ContentStates, InstanceEntries}, metadata::FrontendMetadata, server::ServerInstances}, interface_config::InterfaceConfig, root::LauncherRoot};
 
 pub struct Processor {
     data: DataEntities,
@@ -138,6 +138,30 @@ impl Processor {
             },
             MessageToFrontend::InstanceContentUpdated { id, content_folder, content } => {
                 InstanceEntries::set_content(&self.data.instances, id, content_folder, content, cx);
+            },
+            MessageToFrontend::ServerInstanceAdded { summary } => {
+                ServerInstances::add(&self.data.servers, summary, cx);
+            },
+            MessageToFrontend::ServerInstanceRemoved { id } => {
+                ServerInstances::remove(&self.data.servers, id, cx);
+            },
+            MessageToFrontend::ServerInstanceModified { summary } => {
+                ServerInstances::modify(&self.data.servers, summary, cx);
+            },
+            MessageToFrontend::ServerWorldsUpdated { id, worlds } => {
+                ServerInstances::set_worlds(&self.data.servers, id, worlds, cx);
+            },
+            MessageToFrontend::ServerStatsUpdated { id, stats } => {
+                ServerInstances::set_stats(&self.data.servers, id, stats, cx);
+            },
+            MessageToFrontend::ServerContentUpdated { id, content_folder, content } => {
+                ServerInstances::set_content(&self.data.servers, id, content_folder, content, cx);
+            },
+            MessageToFrontend::ServerLogUpdated { id, lines } => {
+                self.data.server_logs.update(cx, |logs, cx| {
+                    logs.logs.insert(id, lines);
+                    cx.notify();
+                });
             },
             MessageToFrontend::AddNotification { .. } => {
                 self.with_main_window(message, cx, |_, message, window, cx| {

@@ -251,7 +251,8 @@ impl InstanceContentSubpage {
             target: InstallTarget::Instance(self.instance),
             loader: self.instance_loader,
             minecraft_version: self.instance_version,
-            files: paths.into_iter().filter_map(|path| {
+            servers: [].into(),
+                    files: paths.into_iter().filter_map(|path| {
                 Some(ContentInstallFile {
                     replace_old: None,
                     path: bridge::install::ContentInstallPath::Raw(Path::new(content_folder).join(path.file_name()?).into()),
