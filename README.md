@@ -1,3 +1,5 @@
+this is my opinionated fork of pandora launcher https://github.com/Moulberry/PandoraLauncher.git 
+
 # Pandora Launcher
 
 Work in progress
