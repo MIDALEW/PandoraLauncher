@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet, hash::{DefaultHasher, Hash, Hasher}, io::Read, path::Path, sync::Arc, time::{Instant, SystemTime, UNIX_EPOCH}
+    collections::HashSet, hash::{DefaultHasher, Hash, Hasher}, io::Read, path::{Path, PathBuf}, sync::Arc, time::{Instant, SystemTime, UNIX_EPOCH}
 };
 
 use anyhow::Context;
@@ -51,7 +51,29 @@ pub struct Instance {
     content_generation: usize,
 
     pub frozen_mods_folder: bool,
+    /// Snapshot of the mods folder, taken when the folder was frozen (game running)
+    pub frozen_mods_snapshot: Option<FrozenModsSnapshot>,
+    /// Files which were added to the mods folder by the launcher itself (modpack children) and
+    /// which should be removed again once the game stops
+    pub temporary_mod_files: Vec<TemporaryModFile>,
     pub content_state: enum_map::EnumMap<ContentFolder, ContentFolderState>,
+}
+
+/// A snapshot of the contents of the mods folder, taken when the folder was frozen
+#[derive(Debug, Clone, Default)]
+pub struct FrozenModsSnapshot {
+    /// All files which were in the mods folder, relative to the mods folder
+    pub source_files: FxHashSet<PathBuf>,
+    /// Files which were copied into the frozen (live) mods folder
+    pub copied_files: FxHashSet<PathBuf>,
+}
+
+/// A file which was added to the mods folder by the launcher
+#[derive(Debug, Clone)]
+pub struct TemporaryModFile {
+    pub path: PathBuf,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -560,6 +582,7 @@ impl Instance {
                 }
 
                 let (all_dirty, dirty_paths) = state.dirty_paths.take();
+                let skip_paths: FxHashSet<PathBuf> = this.temporary_mod_files.iter().map(|file| file.path.clone()).collect();
                 let future = if let Some(last) = &state.summaries && !all_dirty {
                     if !dirty_paths.is_empty() {
                         let mod_metadata_manager = backend.mod_metadata_manager.clone();
@@ -567,8 +590,9 @@ impl Instance {
                         let config = this.configuration.get();
                         let for_loader = config.loader;
                         let for_version = config.minecraft_version;
+                        let skip_paths = skip_paths.clone();
                         tokio::task::spawn_blocking(move || {
-                            Self::load_content_dirty(dirty_paths, mod_metadata_manager, last, for_loader, for_version)
+                            Self::load_content_dirty(dirty_paths, mod_metadata_manager, last, for_loader, for_version, skip_paths)
                         })
                     } else {
                         return Some(last.clone());
@@ -579,8 +603,9 @@ impl Instance {
                     let config = this.configuration.get();
                     let for_loader = config.loader;
                     let for_version = config.minecraft_version;
+                    let skip_paths = skip_paths.clone();
                     tokio::task::spawn_blocking(move || {
-                        Self::load_content_all(&path, mod_metadata_manager, for_loader, for_version)
+                        Self::load_content_all(&path, mod_metadata_manager, for_loader, for_version, skip_paths)
                     })
                 };
 
@@ -664,7 +689,8 @@ impl Instance {
         path: &Path,
         mod_metadata_manager: Arc<ModMetadataManager>,
         for_loader: Loader,
-        for_version: Ustr
+        for_version: Ustr,
+        skip_paths: FxHashSet<PathBuf>,
     ) -> Vec<InstanceContentSummary> {
         log::info!("Loading all content from {:?}", path);
 
@@ -681,6 +707,10 @@ impl Instance {
                 log::error!("Error reading file in content folder: {:?}", entry.unwrap_err());
                 continue;
             };
+
+            if skip_paths.contains(&entry.path()) {
+                continue;
+            }
 
             if let Some(summary) = create_instance_content_summary(&entry.path(), &mod_metadata_manager, for_loader, for_version) {
                 summaries.push(summary);
@@ -701,6 +731,7 @@ impl Instance {
         last: Arc<[InstanceContentSummary]>,
         for_loader: Loader,
         for_version: Ustr,
+        skip_paths: FxHashSet<PathBuf>,
     ) -> Vec<InstanceContentSummary> {
         log::debug!("Loading changed content");
         log::trace!("Changed content: {:?}", dirty);
@@ -710,6 +741,10 @@ impl Instance {
         let mut alternative_dirty = HashSet::new();
 
         for path in dirty.iter() {
+            if skip_paths.contains(&**path) {
+                continue;
+            }
+
             let mut alternate_path = path.to_path_buf();
             if let Some(extension) = path.extension() && extension == "disabled" {
                 alternate_path.set_extension("");
@@ -805,6 +840,8 @@ impl Instance {
             content_generation: 0,
 
             frozen_mods_folder: false,
+            frozen_mods_snapshot: None,
+            temporary_mod_files: Vec::new(),
             content_state,
         })
     }

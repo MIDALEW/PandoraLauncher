@@ -41,8 +41,9 @@ impl ManualCurseforgeDownload {
 pub struct ManualCurseforgeDownloadRequest {
     pub initial_files: Arc<[ManualCurseforgeDownload]>,
     pub download_dir_send: tokio::sync::oneshot::Sender<Arc<std::path::Path>>,
-    pub add_files_recv: tokio::sync::mpsc::UnboundedReceiver<Vec<ManualCurseforgeDownload>>,
+    pub add_files_recv: tokio::sync::mpsc::UnboundedReceiver<(Vec<ManualCurseforgeDownload>, bool)>,
     pub finished_recv: tokio::sync::mpsc::UnboundedReceiver<[u8; 20]>,
     pub frontend_alive: KeepAliveNotifySignal,
     pub backend_alive: KeepAliveNotifySignalHandle,
+    pub auto_open: bool,
 }

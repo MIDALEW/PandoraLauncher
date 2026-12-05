@@ -15,7 +15,7 @@ use crate::server::ServerInstanceID;
 use crate::{
     account::Account, game_output::GameOutputLogLevel, import::{ImportFromOtherLauncherJob, OtherLauncher}, install::ContentInstall, instance::{
         ContentFolder, InstanceContentID, InstanceContentSummary, InstanceID, InstancePlaytime, InstanceServerSummary, InstanceStatus, InstanceWorldSummary
-    }, manual_download::{ManualCurseforgeDownloadRequest}, meta::{MetadataRequest, MetadataResult}, modal_action::ModalAction, notify_signal::KeepAliveNotifySignalHandle,
+    }, manual_download::{ManualCurseforgeDownload, ManualCurseforgeDownloadRequest}, meta::{MetadataRequest, MetadataResult}, modal_action::ModalAction, notify_signal::KeepAliveNotifySignalHandle,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,6 +209,20 @@ pub enum MessageToBackend {
         content: ContentInstall,
         modal_action: ModalAction,
     },
+    StartManualCurseforgeDownloads {
+        files: Vec<ManualCurseforgeDownload>,
+    },
+    StartManualCurseforgeDownloadForFile {
+        project_id: u32,
+        file_id: u32,
+        sha1: [u8; 20],
+        filename: Arc<str>,
+        size: u64,
+        name: Arc<str>,
+    },
+    ScanManualCurseforgeDownload {
+        path: std::path::PathBuf,
+    },
     CreateInstanceFromFile {
         file: PathBuf,
         modal_action: ModalAction,
@@ -257,6 +271,9 @@ pub enum MessageToBackend {
         memory: Option<InstanceMemoryConfiguration>,
         jvm_flags: Option<InstanceJvmFlagsConfiguration>,
         jvm_binary: Option<InstanceJvmBinaryConfiguration>,
+    },
+    SetAllowModEditsWhileRunning {
+        enabled: bool,
     },
     SetSyncing {
         target: Arc<str>,

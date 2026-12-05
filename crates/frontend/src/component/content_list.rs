@@ -15,7 +15,35 @@ use schema::{content::ContentSource, loader::Loader, text_component::FlatTextCom
 use strum::IntoEnumIterator;
 use ustr::Ustr;
 
-use crate::{component::error_alert::ErrorAlert, entity::DataEntities, icon::PandoraIcon, interface_config::{InstanceContentSortKey, InterfaceConfig}, png_render_cache};
+use crate::{component::error_alert::ErrorAlert, entity::{DataEntities, instance::InstanceEntries}, icon::PandoraIcon, interface_config::{InstanceContentSortKey, InterfaceConfig}, png_render_cache, ui::PageType};
+
+fn open_project_page(
+    content_source: &ContentSource,
+    project_title: SharedString,
+    id: InstanceID,
+    data: &DataEntities,
+    cx: &App,
+) -> Option<(PageType, Vec<PageType>)> {
+    let install_for = InstanceEntries::find_name_by_id(&data.instances, id, cx);
+    let page = match content_source {
+        ContentSource::ModrinthProject { project_id } => PageType::ModrinthProject {
+            project_id: SharedString::from(project_id.as_ref()),
+            project_title,
+            install_for,
+            install_for_server: None,
+        },
+        ContentSource::CurseforgeProject { project_id } => PageType::CurseforgeProject {
+            project_id: *project_id,
+            project_title,
+            install_for,
+        },
+        _ => return None,
+    };
+    let cfg = InterfaceConfig::get(cx);
+    let mut breadcrumbs = cfg.page_path.to_vec();
+    breadcrumbs.push(cfg.main_page.clone());
+    Some((page, breadcrumbs))
+}
 
 #[derive(Clone)]
 struct ContentEntryChild {
@@ -136,6 +164,11 @@ impl ContentListDelegate {
             !summary.enabled, summary.filename.clone(), cx.theme().muted_foreground);
 
         let id = self.id;
+        let data = self.data.clone();
+        let content_source = summary.content_source.clone();
+        let project_title: SharedString = summary.content_summary.name.clone()
+            .unwrap_or_else(|| summary.filename.clone())
+            .into();
         let content_id = summary.id;
         let element_id = summary.filename_hash;
 
@@ -414,8 +447,14 @@ impl ContentListDelegate {
         right_buttons.push(delete_button.into_any_element());
         item_content = item_content.child(h_flex().absolute().right_4().gap_2().children(right_buttons));
 
-        ListItem::new(("item", element_id)).p_1().child(item_content).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+        ListItem::new(("item", element_id)).p_1().child(item_content).on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
             cx.stop_propagation();
+            if click.click_count() >= 2 && !click.modifiers().shift && !click.modifiers().secondary() {
+                if let Some((page, breadcrumbs)) = open_project_page(&content_source, project_title.clone(), id, &data, cx) {
+                    crate::root::switch_page(page, &breadcrumbs, window, cx);
+                    return;
+                }
+            }
             if click.standard_click() {
                 let delegate = this.delegate_mut();
                 delegate.confirming_delete.lock().clear();

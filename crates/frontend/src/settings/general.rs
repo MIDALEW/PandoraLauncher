@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::*;
-use gpui_component::select::{Select, SelectEvent};
+use gpui_component::{select::{Select, SelectEvent}, switch::Switch};
 
 use crate::{component::named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem, SearchableNamedDropdown}, interface_config::{InterfaceConfig, LiveGameOutputDisplay}, settings::{SettingGroup, SettingItem, SettingItemWidget, SettingPage}};
 
@@ -31,9 +31,31 @@ pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {
                         ..Default::default()
                     },
                     SettingItem {
+                        title: t::settings::general::general::close_download_tab,
+                        description: t::settings::general::general::close_download_tab_desc,
+                        widget: SettingItemWidget::Switch(|cfg| cfg.close_download_tab, |cfg, val| cfg.close_download_tab = val),
+                        ..Default::default()
+                    },
+                    SettingItem {
                         title: t::settings::general::general::live_game_output_display,
                         description: t::settings::general::general::live_game_output_display_desc,
                         widget: create_live_game_output_dropdown(window, cx),
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::settings::general::general::allow_mod_edits_while_running,
+                        description: t::settings::general::general::allow_mod_edits_while_running_desc,
+                        widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                            Switch::new("allow-mod-edits-while-running").checked(backend.allow_mod_edits_while_running).on_click(cx.listener(|root, val, _, cx| {
+                                let Some(backend) = root.backend_config().cloned() else {
+                                    return;
+                                };
+                                if backend.allow_mod_edits_while_running == *val {
+                                    return;
+                                }
+                                root.set_allow_mod_edits_while_running(*val, cx);
+                            })).into_any_element()
+                        })),
                         ..Default::default()
                     },
                 ].into(),

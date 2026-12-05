@@ -57,6 +57,19 @@ pub enum ContentDownload {
         project_id: u32,
         install_dependencies: bool,
     },
+    /// File must be obtained through CurseForge's official browser download page
+    /// (author disabled third-party downloads). The backend starts the manual
+    /// download session, waits for the verified file in the content library,
+    /// then installs it into the target like any other download.
+    ManualCurseforge {
+        project_id: u32,
+        file_id: u32,
+        sha1: [u8; 20],
+        size: u64,
+        filename: Arc<str>,
+        name: Arc<str>,
+        page_url: Arc<str>,
+    },
     Url {
         url: Arc<str>,
         sha1: [u8; 20],

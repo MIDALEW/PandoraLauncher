@@ -243,9 +243,10 @@ impl Processor {
                 });
             },
             MessageToFrontend::ManualCurseforgeDownloadsRequired { request: _ } => {
+                let data = self.data.clone();
                 self.with_main_window(message, cx, |_processor, message, window, cx| {
                     let MessageToFrontend::ManualCurseforgeDownloadsRequired { request } = message else { unreachable!() };
-                    crate::modals::manual_curseforge_downloads::open(request, window, cx);
+                    crate::modals::manual_curseforge_downloads::open(request, &data, window, cx);
                 });
             },
             MessageToFrontend::OpenOrFocusMainWindow => {

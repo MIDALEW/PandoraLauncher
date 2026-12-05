@@ -1,4 +1,4 @@
-use std::{cmp::Ordering, collections::HashMap, io::Write, path::Path, sync::Arc, time::Duration};
+use std::{cmp::Ordering, collections::HashMap, io::Write, path::{Path, PathBuf}, sync::Arc, time::Duration};
 
 use bridge::instance::InstanceContentSummary;
 use gpui::{App, BorrowAppContext, SharedString, Task};
@@ -87,6 +87,12 @@ pub struct InterfaceConfig {
     // Content
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
     pub content_install_latest: bool,
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub close_download_tab: bool,
+    /// Confirmed downloads folder for browser-assisted CurseForge fallback.
+    /// After the user confirms once, subsequent sessions skip the picker.
+    #[serde(default, skip_serializing_if = "schema::skip_if_none", deserialize_with = "schema::try_deserialize")]
+    pub manual_curseforge_downloads_dir: Option<PathBuf>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub content_filter_version: bool,
     #[serde(default = "default_modrinth_project_type", deserialize_with = "schema::try_deserialize")]
@@ -327,6 +333,8 @@ impl Default for InterfaceConfig {
             server_content_sort_key: Default::default(),
             server_content_enabled_first: true,
             content_install_latest: true,
+            close_download_tab: true,
+            manual_curseforge_downloads_dir: None,
             content_filter_version: Default::default(),
             modrinth_page_project_type: default_modrinth_project_type(),
             curseforge_page_class_id: default_curseforge_class_id(),

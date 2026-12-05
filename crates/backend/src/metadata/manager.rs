@@ -9,7 +9,7 @@ use rustc_hash::FxHashMap;
 use schema::{
     assets_index::AssetsIndex,
     curseforge::{
-        CurseforgeChangelogRequest, CurseforgeChangelogResult, CurseforgeFingerprintRequest, CurseforgeFingerprintResponse, CurseforgeGetFilesRequest, CurseforgeGetModFilesRequest, CurseforgeGetModFilesResult, CurseforgeGetModsRequest, CurseforgeGetModsResult, CurseforgeProject, CurseforgeSearchRequest, CurseforgeSearchResult
+        CurseforgeChangelogRequest, CurseforgeChangelogResult, CurseforgeDescriptionResult, CurseforgeFingerprintRequest, CurseforgeFingerprintResponse, CurseforgeGetFilesRequest, CurseforgeGetModFilesRequest, CurseforgeGetModFilesResult, CurseforgeGetModsRequest, CurseforgeGetModsResult, CurseforgeProject, CurseforgeSearchRequest, CurseforgeSearchResult
     },
     fabric_launch::FabricLaunch, fabric_loader_manifest::FabricLoaderManifest,
     forge::{ForgeMavenManifest, NeoforgeMavenManifest}, java_runtime_component::JavaRuntimeComponentManifest,
@@ -98,6 +98,7 @@ pub struct MetadataManagerStates {
     pub(super) curseforge_fingerprints: HashMap<CurseforgeFingerprintRequest, MetaStateWrapper<CurseforgeFingerprintResponse>>,
     pub(super) curseforge_get_mods: HashMap<CurseforgeGetModsRequest, MetaStateWrapper<CurseforgeGetModsResult>>,
     pub(super) curseforge_projects: HashMap<u32, MetaStateWrapper<CurseforgeProject>>,
+    pub(super) curseforge_descriptions: HashMap<u32, MetaStateWrapper<CurseforgeDescriptionResult>>,
 }
 
 #[derive(Clone, Copy, enum_map::Enum)]

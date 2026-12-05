@@ -66,6 +66,23 @@ pub struct CurseforgeGetModsRequest {
     pub mod_ids: Vec<u32>,
 }
 
+#[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurseforgeProjectRequest {
+    pub project_id: u32,
+}
+
+#[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurseforgeDescriptionRequest {
+    pub project_id: u32,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct CurseforgeDescriptionResult {
+    pub data: Option<Arc<str>>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CurseforgeSearchResult {
     pub data: Arc<[CurseforgeHit]>,
@@ -154,21 +171,33 @@ pub struct FileIndex {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct CurseforgeModAsset {
+    #[serde(default)]
     pub thumbnail_url: Arc<str>,
+    #[serde(default)]
+    pub url: Option<Arc<str>>,
+    #[serde(default)]
+    pub title: Option<Arc<str>>,
+    #[serde(default)]
+    pub description: Option<Arc<str>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct CurseforgeModAuthor {
+    #[serde(default)]
     pub id: u32,
+    #[serde(default)]
     pub name: Arc<str>,
-    pub url: Arc<str>,
+    #[serde(default)]
+    pub url: Option<Arc<str>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct CurseforgeCategory {
+    #[serde(default)]
     pub name: Arc<str>,
+    #[serde(default)]
     pub is_class: bool,
 }
 
@@ -190,7 +219,14 @@ pub struct CurseforgeFile {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct CurseforgeProjectLinks {
+    #[serde(default)]
     pub website_url: Arc<str>,
+    #[serde(default)]
+    pub wiki_url: Option<Arc<str>>,
+    #[serde(default)]
+    pub issues_url: Option<Arc<str>>,
+    #[serde(default)]
+    pub source_url: Option<Arc<str>>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -198,9 +234,39 @@ pub struct CurseforgeProjectLinks {
 pub struct CurseforgeProject {
     #[serde(default)]
     pub id: u32,
+    #[serde(default)]
     pub name: Arc<str>,
+    #[serde(default)]
     pub slug: Option<Arc<str>>,
+    #[serde(default)]
     pub links: CurseforgeProjectLinks,
+    #[serde(default)]
+    pub summary: Option<Arc<str>>,
+    #[serde(default)]
+    pub download_count: Option<u64>,
+    #[serde(default)]
+    pub class_id: Option<u32>,
+    #[serde(default)]
+    pub authors: Arc<[CurseforgeModAuthor]>,
+    #[serde(default)]
+    pub categories: Arc<[CurseforgeCategory]>,
+    #[serde(default)]
+    pub logo: Option<CurseforgeModAsset>,
+    #[serde(default)]
+    pub screenshots: Arc<[CurseforgeModAsset]>,
+    #[serde(default)]
+    pub latest_files_indexes: Arc<[FileIndex]>,
+}
+
+impl Default for CurseforgeProjectLinks {
+    fn default() -> Self {
+        Self {
+            website_url: Arc::from(""),
+            wiki_url: None,
+            issues_url: None,
+            source_url: None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Clone)]

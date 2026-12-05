@@ -636,6 +636,7 @@ impl ChangeVersionDialog {
                 let updating = self.updating.clone();
                 let content_list = self.content_list.clone();
                 let filename_hash = self.filename_hash;
+                let project_name = self.title.to_string();
 
                 move |_, window, cx| {
                     if !is_project(&content_source) {
@@ -685,25 +686,33 @@ impl ChangeVersionDialog {
                                 return;
                             }
 
-                            let Some(url) = file.download_url.clone() else {
-                                let warning = t::instance::content::install::no_third_party_downloads();
-                                window.push_notification((NotificationType::Error, warning), cx);
-                                return;
-                            };
-
                             let mut path = installed_path.with_file_name(&*file.file_name);
                             if !enabled {
                                 path.add_extension("disabled");
                             }
 
-                            ContentInstallFile {
-                                replace_old: Some(installed_path.clone()),
-                                path: ContentInstallPath::Raw(path.into()),
-                                download: ContentDownload::Url {
+                            let download = match file.download_url.clone() {
+                                Some(url) => ContentDownload::Url {
                                     url,
                                     sha1: hash,
                                     size: file.file_length as usize,
                                 },
+                                None => ContentDownload::ManualCurseforge {
+                                    project_id: file.mod_id,
+                                    file_id: file.id,
+                                    sha1: hash,
+                                    size: file.file_length,
+                                    filename: file.file_name.clone(),
+                                    name: project_name.clone().into(),
+                                    // Backend resolves the official project download page.
+                                    page_url: Arc::from(""),
+                                },
+                            };
+
+                            ContentInstallFile {
+                                replace_old: Some(installed_path.clone()),
+                                path: ContentInstallPath::Raw(path.into()),
+                                download,
                                 content_source: content_source.clone(),
                                 reason: ContentInstallReason::Update,
                             }

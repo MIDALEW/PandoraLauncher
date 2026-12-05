@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     component::{generic_title_bar::TitleBarState, main_title_bar::MainTitleBar, menu::{MenuGroup, MenuGroupItem}, page_path::PagePath, resize_panel::{ResizePanel, ResizePanelState}, shrinking_text::ShrinkingText}, entity::{
         DataEntities, account::AccountExt, instance::{InstanceAddedEvent, InstanceEntries, InstanceEntry, InstanceModifiedEvent, InstanceMovedToTopEvent, InstanceRemovedEvent}
-    }, icon::PandoraIcon, interface_config::InterfaceConfig, pages::{curseforge_page::CurseforgeSearchPage, import::ImportPage, instance::instance_page::InstancePage, instances_page::InstancesPage, modrinth_page::ModrinthSearchPage, modrinth_project_page::ModrinthProjectPage, page::Page, quickplay::QuickplayPage, skins_page::SkinsPage, syncing_page::SyncingPage}, png_render_cache,
+    }, icon::PandoraIcon, interface_config::InterfaceConfig, pages::{curseforge_page::CurseforgeSearchPage, curseforge_project_page::CurseforgeProjectPage, import::ImportPage, instance::instance_page::InstancePage, instances_page::InstancesPage, modrinth_page::ModrinthSearchPage, modrinth_project_page::ModrinthProjectPage, page::Page, quickplay::QuickplayPage, skins_page::SkinsPage, syncing_page::SyncingPage}, png_render_cache,
 };
 
 pub struct LauncherUI {
@@ -58,6 +58,11 @@ pub enum PageType {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         install_for_server: Option<SharedString>,
     },
+    CurseforgeProject {
+        project_id: u32,
+        project_title: SharedString,
+        install_for: Option<SharedString>,
+    },
     InstancePage {
         name: SharedString,
     },
@@ -89,6 +94,7 @@ impl PageType {
             PageType::Import => t::import::label().into(),
             PageType::Syncing => t::instance::sync::label().into(),
             PageType::ModrinthProject { project_title, .. } => project_title.clone(),
+            PageType::CurseforgeProject { project_title, .. } => project_title.clone(),
             PageType::InstancePage { name } => {
                 InstanceEntries::find_title_by_name(&data.instances, name, cx)
                     .unwrap_or_else(|| name.clone())
@@ -113,6 +119,7 @@ pub enum LauncherPage {
     Import(Entity<ImportPage>),
     Syncing(Entity<SyncingPage>),
     ModrinthProject(Entity<ModrinthProjectPage>),
+    CurseforgeProject(Entity<CurseforgeProjectPage>),
     InstancePage(Entity<InstancePage>),
     ServerInstance(Entity<crate::pages::server_instance::page::ServerInstancePage>),
 }
@@ -134,6 +141,7 @@ impl LauncherPage {
             LauncherPage::Import(entity) => process(entity, window, cx),
             LauncherPage::Syncing(entity) => process(entity, window, cx),
             LauncherPage::ModrinthProject(entity) => process(entity, window, cx),
+            LauncherPage::CurseforgeProject(entity) => process(entity, window, cx),
             LauncherPage::InstancePage(entity) => process(entity, window, cx),
             LauncherPage::ServerInstance(entity) => process(entity, window, cx),
         };
@@ -362,6 +370,18 @@ impl LauncherUI {
                     ModrinthProjectPage::new(project_id, install_for_id.flatten(), install_for_server, data, window, cx,)
                 });
                 Ok(LauncherPage::ModrinthProject(page))
+            },
+            PageType::CurseforgeProject { project_id, install_for, project_title } => {
+                let install_for_id = install_for.as_ref().map(|name| InstanceEntries::find_id_by_name(&data.instances, name, cx));
+
+                if let Some(None) = install_for_id {
+                    return Err(PageType::CurseforgeProject { project_id, install_for: None, project_title })
+                }
+
+                let page = cx.new(|cx| {
+                    CurseforgeProjectPage::new(project_id, install_for_id.flatten(), data, window, cx,)
+                });
+                Ok(LauncherPage::CurseforgeProject(page))
             },
             PageType::InstancePage { ref name } => {
                 let Some(id) = InstanceEntries::find_id_by_name(&data.instances, name, cx) else {

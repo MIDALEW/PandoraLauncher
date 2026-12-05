@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::{Arc, atomic::AtomicBool}};
 
 use bridge::{handle::BackendHandle, message::MessageToBackend, meta::{MetadataRequest, MetadataResult}, notify_signal::KeepAliveNotifySignalHandle};
 use gpui::{prelude::*, *};
-use schema::{curseforge::{CurseforgeChangelogResult, CurseforgeGetModFilesResult, CurseforgeSearchResult}, fabric_loader_manifest::FabricLoaderManifest, forge::{ForgeMavenManifest, NeoforgeMavenManifest}, modrinth::{ModrinthChangelogResult, ModrinthProjectResult, ModrinthProjectVersionsResult, ModrinthSearchResult, ModrinthServerSearchResult}, version_manifest::MinecraftVersionManifest};
+use schema::{curseforge::{CurseforgeChangelogResult, CurseforgeDescriptionResult, CurseforgeGetModFilesResult, CurseforgeProject, CurseforgeSearchResult}, fabric_loader_manifest::FabricLoaderManifest, forge::{ForgeMavenManifest, NeoforgeMavenManifest}, modrinth::{ModrinthChangelogResult, ModrinthProjectResult, ModrinthProjectVersionsResult, ModrinthSearchResult, ModrinthServerSearchResult}, version_manifest::MinecraftVersionManifest};
 
 #[derive(Debug)]
 pub enum FrontendMetadataState {
@@ -159,3 +159,19 @@ define_as_metadata_result!(ModrinthChangelogResult);
 define_as_metadata_result!(CurseforgeSearchResult);
 define_as_metadata_result!(CurseforgeGetModFilesResult);
 define_as_metadata_result!(CurseforgeChangelogResult);
+define_as_metadata_result!(CurseforgeProject);
+
+impl AsMetadataResult<CurseforgeDescriptionResult> for FrontendMetadataState {
+    fn result(&self) -> FrontendMetadataResult<'_, CurseforgeDescriptionResult> {
+        match self {
+            FrontendMetadataState::Loading => FrontendMetadataResult::Loading,
+            FrontendMetadataState::Loaded { result, alive, .. } => {
+                match result {
+                    Ok(MetadataResult::CurseforgeDescription(result)) => FrontendMetadataResult::Loaded(&*result),
+                    Ok(_) => FrontendMetadataResult::Error(t::system::metadata_error().into(), alive.clone()),
+                    Err(error) => FrontendMetadataResult::Error(SharedString::new(error.clone()), alive.clone()),
+                }
+            },
+        }
+    }
+}

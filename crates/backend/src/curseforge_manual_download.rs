@@ -20,7 +20,7 @@ pub struct ManualCurseforgeDownloadSessionInner {
     sent_hashes: FxHashSet<[u8; 20]>,
     remaining_files_by_hash: FxHashMap<[u8; 20], ManualCurseforgeDownload>,
     stopped_notify: Arc<Notify>,
-    add_files_send: tokio::sync::mpsc::UnboundedSender<Vec<ManualCurseforgeDownload>>,
+    add_files_send: tokio::sync::mpsc::UnboundedSender<(Vec<ManualCurseforgeDownload>, bool)>,
     finished_send: tokio::sync::mpsc::UnboundedSender<[u8; 20]>,
     watching_directory: Option<Arc<Path>>,
     content_library_dir: Arc<Path>,
@@ -36,6 +36,19 @@ pub enum SessionState {
 }
 
 impl ManualCurseforgeDownloadSession {
+    pub fn scan_path(&self, path: &Path) {
+        let Some(id) = self.0.read().as_ref().map(|inner| inner.id) else {
+            log::warn!("Ignoring manual download scan: no active session");
+            return;
+        };
+        let Ok(metadata) = path.metadata() else {
+            log::warn!("Ignoring manual download scan for missing file: {}", path.display());
+            return;
+        };
+        log::info!("Scanning downloaded file for manual CurseForge session: {}", path.display());
+        self.process_candidate(path, metadata, id, true);
+    }
+
     pub fn process_candidate(&self, source: &Path, metadata: std::fs::Metadata, id: usize, remove: bool) -> SessionState {
         if !metadata.is_file() {
             return SessionState::StillActive;
@@ -95,6 +108,12 @@ impl ManualCurseforgeDownloadSession {
 
         // Update state
         inner.remaining_files_by_hash.remove(&hash);
+        log::info!(
+            "Imported manual CurseForge download into content library: sha1={} dest={} removed_download={}",
+            hex::encode(hash),
+            destination.display(),
+            remove,
+        );
         _ = inner.finished_send.send(hash);
 
         if inner.remaining_files_by_hash.is_empty() {
@@ -107,7 +126,7 @@ impl ManualCurseforgeDownloadSession {
         }
     }
 
-    pub async fn start(&self, mut files: Vec<ManualCurseforgeDownload>, backend: &BackendState) {
+    pub async fn start(&self, mut files: Vec<ManualCurseforgeDownload>, backend: &BackendState, auto_open: bool) {
         if files.is_empty() {
             return;
         }
@@ -117,18 +136,20 @@ impl ManualCurseforgeDownloadSession {
         let (download_dir_recv, frontend_alive) = {
             let mut session_write = self.0.write();
             if let Some(existing) = &mut *session_write {
-                files.retain(|file| existing.sent_hashes.contains(&file.sha1));
+                // Only enqueue files that are not already part of this session.
+                files.retain(|file| !existing.sent_hashes.contains(&file.sha1));
 
                 if files.is_empty() {
                     return;
                 }
 
-                if existing.add_files_send.send(files.clone()).is_err() {
+                if existing.add_files_send.send((files.clone(), auto_open)).is_err() {
                     return;
                 }
 
                 for file in files.iter() {
                     existing.file_lengths.insert(file.size);
+                    existing.sent_hashes.insert(file.sha1);
                     existing.remaining_files_by_hash.insert(file.sha1, file.clone());
                 }
 
@@ -180,6 +201,7 @@ impl ManualCurseforgeDownloadSession {
                     finished_recv,
                     frontend_alive: frontend_keep_alive,
                     backend_alive,
+                    auto_open,
                 },
             });
 
@@ -220,22 +242,28 @@ impl ManualCurseforgeDownloadSession {
             inner.file_watching.write().watch_filesystem(download_dir.clone(), WatchTarget::ManualCurseForgeDownloadDirectory { session_id: id });
             inner.watching_directory = Some(download_dir.clone());
 
-            // Check files already in downloads directory
-            let session = self.clone();
-            tokio::task::spawn_blocking(move || {
-                let Ok(mut read_dir) = std::fs::read_dir(&download_dir) else {
-                    return;
-                };
-                while let Some(Ok(entry)) = read_dir.next() {
-                    let Ok(metadata) = entry.metadata() else {
-                        continue;
+            // Check files already in the downloads directory. Skip this for
+            // auto-open sessions: the browser was just launched, so any matching
+            // file already present is a leftover from an earlier attempt and
+            // must not complete this session prematurely.
+            if !auto_open {
+                let session = self.clone();
+                let download_dir = download_dir.clone();
+                tokio::task::spawn_blocking(move || {
+                    let Ok(mut read_dir) = std::fs::read_dir(&download_dir) else {
+                        return;
                     };
+                    while let Some(Ok(entry)) = read_dir.next() {
+                        let Ok(metadata) = entry.metadata() else {
+                            continue;
+                        };
 
-                    if session.process_candidate(&entry.path(), metadata, id, false) == SessionState::Inactive {
-                        break;
+                        if session.process_candidate(&entry.path(), metadata, id, false) == SessionState::Inactive {
+                            break;
+                        }
                     }
-                }
-            });
+                });
+            }
 
             (inner.frontend_alive.clone(), inner.stopped_notify.clone())
         };

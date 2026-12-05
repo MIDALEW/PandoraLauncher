@@ -20,6 +20,12 @@ pub struct BackendConfig {
     pub jvm_flags: Option<InstanceJvmFlagsConfiguration>,
     #[serde(default, deserialize_with = "crate::try_deserialize", skip_serializing_if = "is_default_jvm_binary_configuration")]
     pub jvm_binary: Option<InstanceJvmBinaryConfiguration>,
+    /// Allow installing, deleting and updating mods while the game is running.
+    ///
+    /// When disabled (default) the mods folder is frozen while the game runs, meaning any
+    /// changes made to it are reverted once the game stops.
+    #[serde(default, skip_serializing_if = "crate::skip_if_default")]
+    pub allow_mod_edits_while_running: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]

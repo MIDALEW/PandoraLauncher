@@ -24,7 +24,7 @@ use ustr::Ustr;
 use uuid::Uuid;
 
 use crate::{
-    account::{BackendAccountInfo, MinecraftLoginInfo}, curseforge_manual_download::ManualCurseforgeDownloadSession, directories::LauncherDirectories, id_slab::IdSlab, instance::Instance, launch::Launcher, metadata::{items::{CurseforgeGetFilesMetadataItem, CurseforgeProjectItem, MinecraftVersionManifestMetadataItem}, manager::MetadataManager}, mod_metadata::ModMetadataManager, persistent::Persistent, server_list_pinger::ServerListPinger, skin_manager::SkinManager
+    account::{BackendAccountInfo, MinecraftLoginInfo}, curseforge_manual_download::ManualCurseforgeDownloadSession, directories::LauncherDirectories, fs::FolderChanges, id_slab::IdSlab, instance::{FrozenModsSnapshot, Instance, TemporaryModFile}, launch::Launcher, metadata::{items::{CurseforgeGetFilesMetadataItem, CurseforgeProjectItem, MinecraftVersionManifestMetadataItem}, manager::MetadataManager}, mod_metadata::ModMetadataManager, persistent::Persistent, server_list_pinger::ServerListPinger, skin_manager::SkinManager
 };
 
 #[derive(Clone)]
@@ -282,8 +282,8 @@ impl CachedMinecraftProfile {
 }
 
 impl BackendState {
-    pub async fn create_manual_curseforge_download_session(&self, files: Vec<ManualCurseforgeDownload>) {
-        self.manual_curseforge_downloads.start(files, self).await;
+    pub async fn create_manual_curseforge_download_session(&self, files: Vec<ManualCurseforgeDownload>, auto_open: bool) {
+        self.manual_curseforge_downloads.start(files, self, auto_open).await;
     }
 
     async fn start(self, recv: BackendReceiver, watcher_rx: Receiver<notify_debouncer_full::DebounceEventResult>) {
@@ -861,9 +861,13 @@ impl BackendState {
             return;
         }
 
+        // Remove files which were temporarily added to the mods folder by the launcher
+        self.remove_temporary_mod_files(instance);
+
         let original_mods_dir = instance.root_path.join("original_mods");
         if !original_mods_dir.exists() {
             instance.frozen_mods_folder = false;
+            instance.frozen_mods_snapshot = None;
             return;
         }
 
@@ -879,6 +883,13 @@ impl BackendState {
             }
         }
 
+        if self.config.lock().get().allow_mod_edits_while_running {
+            // The user allowed editing mods while the game is running: keep the changes which were
+            // made to the mods folder instead of restoring the frozen snapshot
+            self.unfreeze_mods_folder(instance, &mod_dir, &original_mods_dir);
+            return;
+        }
+
         _ = std::fs::remove_dir_all(&mod_dir);
         if let Err(err) = std::fs::rename(&original_mods_dir, &mod_dir) {
             self.send.send_error(format!("Unable to restore mods directory: {}", err));
@@ -886,6 +897,120 @@ impl BackendState {
         }
 
         instance.frozen_mods_folder = false;
+        instance.frozen_mods_snapshot = None;
+    }
+
+    /// Removes the files which were temporarily added to the mods folder by the launcher
+    /// (the children of modpacks). Files which were changed in the meantime are kept.
+    fn remove_temporary_mod_files(&self, instance: &mut Instance) {
+        for file in instance.temporary_mod_files.drain(..) {
+            let Ok(metadata) = std::fs::metadata(&file.path) else {
+                continue;
+            };
+
+            let unchanged = metadata.len() == file.size && metadata.modified().ok() == file.modified;
+            if unchanged {
+                _ = std::fs::remove_file(&file.path);
+            } else {
+                log::info!("Keeping modified temporary mod file {:?}", &file.path);
+            }
+        }
+    }
+
+    /// Unfreezes the mods folder of an instance which is currently running with a frozen mods
+    /// folder. The mods folder which the game is running with is kept as the real mods folder,
+    /// files which were not copied into it (disabled mods for example) are restored from the
+    /// frozen snapshot.
+    fn unfreeze_mods_folder(&self, instance: &mut Instance, mod_dir: &Path, original_mods_dir: &Path) {
+        // If there is no snapshot (the launcher was restarted while the game was running), all
+        // files of the frozen folder are restored, since it is unknown which ones were copied
+        let snapshot = match &instance.frozen_mods_snapshot {
+            Some(snapshot) => snapshot.clone(),
+            None => {
+                let mut source_files = FxHashSet::default();
+                collect_relative_files(original_mods_dir, original_mods_dir, &mut source_files);
+                FrozenModsSnapshot {
+                    source_files,
+                    copied_files: FxHashSet::default(),
+                }
+            }
+        };
+
+        // Remove the files which were added by the launcher (modpack children)
+        self.remove_temporary_mod_files(instance);
+
+        for relative in snapshot.source_files.iter() {
+            // Files which were copied into the frozen mods folder are already there and might
+            // have been changed by the user while the game was running
+            if snapshot.copied_files.contains(relative) {
+                continue;
+            }
+
+            let to = mod_dir.join(relative);
+            if to.exists() {
+                continue;
+            }
+
+            // If the mod was enabled while the game was running, the enabled file is already
+            // present and the disabled one is not needed anymore
+            if let Some(enabled) = relative.to_str().and_then(|name| name.strip_suffix(".disabled")) && mod_dir.join(enabled).exists() {
+                continue;
+            }
+
+            let from = original_mods_dir.join(relative);
+            if !from.exists() {
+                continue;
+            }
+
+            if let Some(parent) = to.parent() {
+                _ = std::fs::create_dir_all(parent);
+            }
+
+            if let Err(err) = crate::fs::fastcopy(&from, &to, true, false) {
+                log::error!("Unable to restore mod file {:?}: {err:?}", &to);
+            }
+        }
+
+        _ = std::fs::remove_dir_all(original_mods_dir);
+
+        instance.frozen_mods_folder = false;
+        instance.frozen_mods_snapshot = None;
+    }
+
+    /// Unfreezes the mods folders of all instances which are currently running with a frozen
+    /// mods folder. Used when the user enables editing mods while the game is running.
+    pub fn unfreeze_all_mods_folders(self: &Arc<Self>) {
+        let mut unfrozen = Vec::new();
+
+        {
+            let mut instance_state = self.instance_state.write();
+            for instance in instance_state.instances.iter_mut() {
+                if !instance.frozen_mods_folder {
+                    continue;
+                }
+
+                let mod_dir = instance.content_state[ContentFolder::Mods].path.clone();
+                let original_mods_dir = instance.root_path.join("original_mods");
+                if !original_mods_dir.exists() {
+                    instance.frozen_mods_folder = false;
+                    instance.frozen_mods_snapshot = None;
+                    continue;
+                }
+
+                self.unfreeze_mods_folder(instance, &mod_dir, &original_mods_dir);
+                unfrozen.push(instance.id);
+            }
+        }
+
+        // Reload the mods of the instances which were unfrozen
+        let mut instance_state = self.instance_state.write();
+        for id in unfrozen {
+            let Some(instance) = instance_state.instances.get_mut(id) else {
+                continue;
+            };
+
+            instance.mark_content_dirty(self, ContentFolder::Mods, FolderChanges::all_dirty(), true);
+        }
     }
 
     pub async fn prelaunch_setup_mods(self: &Arc<Self>, id: InstanceID, modal_action: &ModalAction) {
@@ -942,10 +1067,59 @@ impl BackendState {
             }
         }
 
-        let mod_copies = self.apply_modpack_and_collect_mods(loader, minecraft_version, &mods, &dot_minecraft_dir, &mods_dir, modal_action).await;
+        let allow_mod_edits = self.config.lock().get().allow_mod_edits_while_running;
+
+        let mod_copies = self.apply_modpack_and_collect_mods(loader, minecraft_version, &mods, &dot_minecraft_dir, &mods_dir, modal_action, !allow_mod_edits).await;
+
+        if allow_mod_edits {
+            // The mods folder is not frozen: the game is started with the real mods folder, which
+            // means that mods can be installed, deleted and updated while the game is running and
+            // that those changes are kept when the game stops
+            let tracker = modal_action.push_tracker("Applying modpack mods".into());
+            let temporary_files = self.apply_copies_to_mods_dir(mod_copies.into_iter().filter(|copy| copy.from_modpack).collect(), &mods_dir, &tracker);
+            tracker.set_finished(ProgressTrackerFinishType::Normal);
+
+            if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+                instance.frozen_mods_folder = false;
+                instance.frozen_mods_snapshot = None;
+                instance.temporary_mod_files = temporary_files;
+            }
+
+            return;
+        }
+
+        // Take a snapshot of the mods folder, so that changes which were made to it while the
+        // game was running can be kept if the user allows editing mods while the game is running
+        let mut source_files = FxHashSet::default();
+        collect_relative_files(&mods_dir, &mods_dir, &mut source_files);
+
+        let mut copied_files = FxHashSet::default();
+        for content in mods.iter() {
+            if !content.enabled {
+                continue;
+            }
+            if content.content_summary.extra.modpack_files().is_some() {
+                continue;
+            }
+            if let Ok(relative) = content.path.strip_prefix(&mods_dir) {
+                copied_files.insert(relative.to_path_buf());
+            }
+        }
+        for other_file in other_files.iter() {
+            let path = mods_dir.join(other_file);
+            if path.is_dir() {
+                collect_relative_files(&path, &mods_dir, &mut copied_files);
+            } else {
+                copied_files.insert(other_file.clone());
+            }
+        }
 
         if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
             instance.frozen_mods_folder = true;
+            instance.frozen_mods_snapshot = Some(FrozenModsSnapshot {
+                source_files,
+                copied_files,
+            });
         }
 
         let original_mods_dir = root_dir.join("original_mods");
@@ -957,8 +1131,12 @@ impl BackendState {
         _ = std::fs::create_dir_all(&mods_dir);
 
         let copy_tracker = modal_action.push_tracker("Copying immutable mods directory".into());
-        self.apply_copies_to_mods_dir(mod_copies, &mods_dir, &copy_tracker);
+        let temporary_files = self.apply_copies_to_mods_dir(mod_copies, &mods_dir, &copy_tracker);
         copy_tracker.set_finished(ProgressTrackerFinishType::Normal);
+
+        if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+            instance.temporary_mod_files = temporary_files;
+        }
 
         // Copy any additional files which aren't mods
         if !other_files.is_empty() {
@@ -999,7 +1177,7 @@ impl BackendState {
         }
     }
 
-    pub async fn apply_modpack_and_collect_mods(self: &Arc<Self>, loader: Loader, minecraft_version: Ustr, mods: &[InstanceContentSummary], dot_minecraft_dir: &Path, mod_dir: &Path, modal_action: &ModalAction) -> Vec<PrelaunchModCopy> {
+    pub async fn apply_modpack_and_collect_mods(self: &Arc<Self>, loader: Loader, minecraft_version: Ustr, mods: &[InstanceContentSummary], dot_minecraft_dir: &Path, mod_dir: &Path, modal_action: &ModalAction, collect_mod_copies: bool) -> Vec<PrelaunchModCopy> {
         let mut mod_copies = Vec::new();
 
         struct ModpackInstall {
@@ -1032,27 +1210,33 @@ impl BackendState {
                     Some(files)
                 },
                 _ => {
-                    let path = &summary.path;
-                    let Ok(rel_path) = path.strip_prefix(&mod_dir) else {
-                        continue;
-                    };
+                    if !collect_mod_copies {
+                        None
+                    } else {
+                        let path = &summary.path;
+                        let Ok(rel_path) = path.strip_prefix(&mod_dir) else {
+                            continue;
+                        };
 
-                    let extension = path.extension().and_then(OsStr::to_str);
-                    let content_library_path = crate::fs::create_content_library_path(&content_library_dir, summary.content_summary.hash, extension);
+                        let extension = path.extension().and_then(OsStr::to_str);
+                        let content_library_path = crate::fs::create_content_library_path(&content_library_dir, summary.content_summary.hash, extension);
 
-                    if content_library_path.exists() {
-                        mod_copies.push(PrelaunchModCopy {
-                            path: rel_path.to_path_buf(),
-                            source: PrelaunchModCopySource::FromContentLibrary { hash: summary.content_summary.hash },
-                        });
-                    } else if let Ok(file) = std::fs::read(&path) {
-                        mod_copies.push(PrelaunchModCopy {
-                            path: rel_path.to_path_buf(),
-                            source: PrelaunchModCopySource::FromBytes { bytes: file.into() },
-                        });
+                        if content_library_path.exists() {
+                            mod_copies.push(PrelaunchModCopy {
+                                path: rel_path.to_path_buf(),
+                                source: PrelaunchModCopySource::FromContentLibrary { hash: summary.content_summary.hash },
+                                from_modpack: false,
+                            });
+                        } else if let Ok(file) = std::fs::read(&path) {
+                            mod_copies.push(PrelaunchModCopy {
+                                path: rel_path.to_path_buf(),
+                                source: PrelaunchModCopySource::FromBytes { bytes: file.into() },
+                                from_modpack: false,
+                            });
+                        }
+
+                        None
                     }
-
-                    None
                 }
             };
 
@@ -1131,7 +1315,8 @@ impl BackendState {
                                 path: filename.to_path(Path::new(".")),
                                 source: PrelaunchModCopySource::FromBytes {
                                     bytes: bytes.clone()
-                                }
+                                },
+                                from_modpack: true,
                             });
                         } else {
                             let dest_path = rel_path.to_path(&dot_minecraft_dir);
@@ -1152,7 +1337,8 @@ impl BackendState {
                                 path: filename.to_path(Path::new(".")),
                                 source: PrelaunchModCopySource::FromContentLibrary {
                                     hash: file.hash
-                                }
+                                },
+                                from_modpack: true,
                             });
                         } else {
                             let dest_path = rel_path.to_path(&dot_minecraft_dir);
@@ -1188,10 +1374,12 @@ impl BackendState {
         mod_copies
     }
 
-    pub fn apply_copies_to_mods_dir(&self, mod_copies: Vec<PrelaunchModCopy>, mods_dir: &Path, tracker: &ProgressTracker) {
+    pub fn apply_copies_to_mods_dir(&self, mod_copies: Vec<PrelaunchModCopy>, mods_dir: &Path, tracker: &ProgressTracker) -> Vec<TemporaryModFile> {
         tracker.set_total(mod_copies.len());
 
         let content_library_dir = &self.directories.content_library_dir.clone();
+
+        let mut temporary_files = Vec::new();
 
         for mod_copy in mod_copies {
             let target_path = mods_dir.join(&mod_copy.path);
@@ -1215,8 +1403,19 @@ impl BackendState {
                     }
                 },
             }
+
+            if mod_copy.from_modpack {
+                temporary_files.push(TemporaryModFile {
+                    size: std::fs::metadata(&target_path).map(|metadata| metadata.len()).unwrap_or_default(),
+                    modified: std::fs::metadata(&target_path).and_then(|metadata| metadata.modified()).ok(),
+                    path: target_path,
+                });
+            }
+
             tracker.add_count(1);
         }
+
+        temporary_files
     }
 
     pub async fn download_modpack_children(self: &Arc<Self>, summary: &InstanceContentSummary, loader: Loader, minecraft_version: Ustr, modal_action: &ModalAction) -> bool {
@@ -1353,7 +1552,7 @@ impl BackendState {
                 _ = futures::join! {
                     self.install_content(content_install, modal_action.clone()),
                     async move {
-                        self.create_manual_curseforge_download_session(manual_downloads.clone()).await;
+                        self.create_manual_curseforge_download_session(manual_downloads.clone(), true).await;
                         tracker.add_count(1);
                         tracker.set_finished(ProgressTrackerFinishType::Normal);
                     },
@@ -1367,7 +1566,7 @@ impl BackendState {
             // Show manual downloads
             let tracker = modal_action.push_tracker("Waiting for manual downloads".into());
             tracker.add_total(1);
-            self.create_manual_curseforge_download_session(manual_downloads.clone()).await;
+            self.create_manual_curseforge_download_session(manual_downloads.clone(), true).await;
             tracker.add_count(1);
             tracker.set_finished(ProgressTrackerFinishType::Normal);
 
@@ -1665,7 +1864,29 @@ pub enum LoginError {
 
 pub struct PrelaunchModCopy {
     path: PathBuf,
-    source: PrelaunchModCopySource
+    source: PrelaunchModCopySource,
+    /// Whether this copy comes from a modpack (and is therefore only needed while the game is running)
+    from_modpack: bool,
+}
+
+/// Collects all files inside the given directory, relative to the base directory
+fn collect_relative_files(directory: &Path, base: &Path, files: &mut FxHashSet<PathBuf>) {
+    let Ok(read_dir) = std::fs::read_dir(directory) else {
+        return;
+    };
+
+    for entry in read_dir {
+        let Ok(entry) = entry else {
+            continue;
+        };
+
+        let path = entry.path();
+        if path.is_dir() {
+            collect_relative_files(&path, base, files);
+        } else if let Ok(relative) = path.strip_prefix(base) {
+            files.insert(relative.to_path_buf());
+        }
+    }
 }
 
 enum PrelaunchModCopySource {

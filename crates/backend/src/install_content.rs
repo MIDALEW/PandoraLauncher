@@ -147,7 +147,7 @@ impl BackendState {
         let mut tasks = Vec::new();
 
         for content_file in content.files.iter() {
-            tasks.push(self.install_into_content_library(&content, &modal_action, content_file, installed_content_ids.as_ref(), false));
+            tasks.push(self.clone().install_into_content_library(&content, &modal_action, content_file, installed_content_ids.as_ref(), false));
         }
 
         let result: Result<Vec<InstallFromContentLibrary>, ContentInstallError> = futures::future::try_join_all(tasks).await;
@@ -169,7 +169,7 @@ impl BackendState {
             let mut new_tasks = Vec::new();
 
             for dependency in &dependencies {
-                new_tasks.push(self.install_into_content_library(&content, &modal_action, dependency, installed_content_ids.as_ref(), true));
+                new_tasks.push(self.clone().install_into_content_library(&content, &modal_action, dependency, installed_content_ids.as_ref(), true));
             }
 
             let new_results = futures::future::join_all(new_tasks).await;
@@ -263,7 +263,7 @@ impl BackendState {
     }
 
     async fn install_into_content_library(
-        &self,
+        self: Arc<Self>,
         content: &ContentInstall,
         modal_action: &ModalAction,
         content_file: &ContentInstallFile,
@@ -571,10 +571,6 @@ impl BackendState {
                     .find(|hash| hash.algo == 1).map(|hash| &hash.value);
                 let size = file.file_length as usize;
 
-                let Some(url) = file.download_url.as_ref() else {
-                    return Err(ContentInstallError::NoThirdPartyDownloads);
-                };
-
                 let Some(sha1) = sha1 else {
                     return Err(ContentInstallError::MissingHash);
                 };
@@ -590,8 +586,18 @@ impl BackendState {
                 };
 
                 let source = ContentSource::CurseforgeProject { project_id };
-                let (path, mod_summary) = self.download_file_into_library(&modal_action,
-                    (&safe_filename).into(), url, hash, size, Some(source), download_meta).await?;
+                let (path, mod_summary) = if let Some(url) = file.download_url.as_ref() {
+                    self.download_file_into_library(&modal_action,
+                        (&safe_filename).into(), url, hash, size, Some(source), download_meta).await?
+                } else {
+                    log::info!(
+                        "CurseForge project {project_id} file {} blocks third-party downloads; starting browser-assisted fallback",
+                        file.id,
+                    );
+                    let project = self.meta.fetch(CurseforgeProjectItem { project_id }).await?;
+                    let manual = ManualCurseforgeDownload::new(file, &project, hash);
+                    self.clone().await_manual_curseforge_in_library(modal_action, manual, Some(source)).await?
+                };
 
                 if is_wrong_version && mod_summary.extra.is_strict_minecraft_version() {
                     return Err(ContentInstallError::UnableToFindVersion);
@@ -654,6 +660,66 @@ impl BackendState {
                     install_path,
                     mod_summary,
                     dependencies,
+                }
+            },
+            ContentDownload::ManualCurseforge {
+                project_id,
+                file_id,
+                sha1,
+                size,
+                ref filename,
+                ref name,
+                ref page_url,
+            } => {
+                log::info!(
+                    "Starting browser-assisted CurseForge fallback for {name} (project {project_id}, file {file_id})"
+                );
+                let manual = ManualCurseforgeDownload {
+                    project_id,
+                    file_id,
+                    name: name.clone(),
+                    filename: filename.clone(),
+                    sha1,
+                    size,
+                    page_url: page_url.clone(),
+                };
+                let source = ContentSource::CurseforgeProject { project_id };
+                let (path, mod_summary) = self.clone().await_manual_curseforge_in_library(modal_action, manual, Some(source)).await?;
+
+                let install_path = match &content_file.path {
+                    ContentInstallPath::Raw(path) => Some(path.clone()),
+                    ContentInstallPath::Safe(safe_path) => Some(safe_path.to_path(Path::new("")).into()),
+                    ContentInstallPath::ModpackFilePath(modpack_file_path) => {
+                        match modpack_file_path {
+                            bridge::instance::ModpackFilePath::Path(safe_path) => Some(safe_path.to_path(Path::new("")).into()),
+                            bridge::instance::ModpackFilePath::Filename(filename) => {
+                                if let Some(base) = mod_summary.extra.content_folder() {
+                                    Some(filename.to_path(Path::new(base)).into())
+                                } else {
+                                    None
+                                }
+                            },
+                        }
+                    },
+                    ContentInstallPath::Automatic => {
+                        if let Some(base) = mod_summary.extra.content_folder() {
+                            let Some(safe_filename) = SafePath::new(filename) else {
+                                return Err(ContentInstallError::InvalidFilename(filename.clone()));
+                            };
+                            Some(safe_filename.to_path(Path::new(base)).into())
+                        } else {
+                            None
+                        }
+                    },
+                };
+
+                InstallFromContentLibrary {
+                    filename: filename.clone(),
+                    from: path,
+                    replace: content_file.replace_old.clone(),
+                    install_path,
+                    mod_summary,
+                    dependencies: Default::default(),
                 }
             },
             ContentDownload::Url { ref url, ref sha1, size } => {
@@ -821,6 +887,89 @@ impl BackendState {
         }
 
         Ok(content_install_file)
+    }
+
+    /// Wait for a blocked CurseForge file to appear in the content library via the
+    /// browser-assisted manual download session, then return its library path + summary.
+    async fn await_manual_curseforge_in_library(
+        self: Arc<Self>,
+        modal_action: &ModalAction,
+        mut manual: ManualCurseforgeDownload,
+        source: Option<ContentSource>,
+    ) -> Result<(Arc<Path>, Arc<ContentSummary>), ContentInstallError> {
+        // Ensure we open the official CurseForge file page (slug path), not a numeric fallback.
+        if manual.page_url.is_empty() || !manual.page_url.contains("/download/") {
+            let project = self.meta.fetch(CurseforgeProjectItem { project_id: manual.project_id }).await?;
+            let mut page_url = project.links.website_url.to_string();
+            if !page_url.ends_with('/') {
+                page_url.push('/');
+            }
+            use std::fmt::Write;
+            write!(&mut page_url, "download/{}", manual.file_id).unwrap();
+            manual.page_url = page_url.into();
+            if manual.name.is_empty() {
+                manual.name = project.name.clone();
+            }
+        }
+
+        let extension = Path::new(&*manual.filename).extension();
+        let library_path = crate::fs::create_content_library_path_osstrext(
+            &self.directories.content_library_dir,
+            manual.sha1,
+            extension,
+        );
+
+        if !library_path.exists() {
+            let title = format!("Waiting for manual download: {}", manual.filename);
+            let tracker = modal_action.push_tracker(title.into());
+            tracker.add_total(1);
+
+            let files = vec![manual.clone()];
+            let backend = self.clone();
+            let join = tokio::spawn(async move {
+                backend.create_manual_curseforge_download_session(files, true).await;
+            });
+
+            loop {
+                if library_path.exists() {
+                    break;
+                }
+                if join.is_finished() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+
+            // Ensure the session task has settled (and surface a panic if any).
+            match join.await {
+                Ok(()) => {},
+                Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+                Err(_) => {},
+            }
+
+            if !library_path.exists() {
+                tracker.set_finished(ProgressTrackerFinishType::Error);
+                log::warn!(
+                    "Browser-assisted CurseForge download did not produce library file for {}",
+                    manual.filename
+                );
+                return Err(ContentInstallError::NoThirdPartyDownloads);
+            }
+
+            tracker.add_count(1);
+            tracker.set_finished(ProgressTrackerFinishType::Normal);
+            log::info!(
+                "Browser-assisted CurseForge download ready in content library: {}",
+                library_path.display()
+            );
+        }
+
+        let path: Arc<Path> = library_path.into();
+        let mod_summary = self.mod_metadata_manager.get_path(&path);
+        if let Some(source) = source {
+            self.mod_metadata_manager.set_content_source(manual.sha1, source);
+        }
+        Ok((path, mod_summary))
     }
 
     fn replace_aux_path(&self, replace: &Path, new_summary: &Arc<ContentSummary>, new_path: &Path) {
@@ -1014,7 +1163,7 @@ impl BackendState {
         } else {
             _ = futures::join! {
                 futures::future::try_join_all(tasks),
-                self.create_manual_curseforge_download_session(manual_downloads),
+                self.create_manual_curseforge_download_session(manual_downloads, true),
             };
         }
 

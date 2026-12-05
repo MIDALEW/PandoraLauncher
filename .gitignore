@@ -9,3 +9,6 @@ install_arch.sh
 .idea/
 test/
 AGENTS.md
+/otherfork/
+/log.txt
+/.kilo/

@@ -1,20 +1,20 @@
 use std::{collections::BTreeSet, ops::Range, sync::{Arc, atomic::AtomicBool}, time::Duration};
 
-use bridge::{install::{ContentDownload, ContentInstall, ContentInstallFile, InstallTarget}, instance::{ContentFolder, ContentUpdateStatus, InstanceContentID, InstanceID}, message::MessageToBackend, meta::MetadataRequest, modal_action::ModalAction};
+use bridge::{instance::{ContentFolder, ContentUpdateStatus, InstanceContentID, InstanceID}, message::MessageToBackend, meta::MetadataRequest, modal_action::ModalAction};
 use enumset::EnumSet;
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Selectable, WindowExt, button::{Button, ButtonGroup, ButtonVariant, ButtonVariants}, checkbox::Checkbox, h_flex, input::{Input, InputEvent, InputState}, notification::NotificationType, scroll::{ScrollableElement, Scrollbar}, skeleton::Skeleton, v_flex
 };
 use rustc_hash::FxHashMap;
-use schema::{content::{ContentInstallReason, ContentSource}, curseforge::{CurseforgeClassId, CurseforgeHit, CurseforgeSearchRequest, CurseforgeSearchResult, CurseforgeSortField}, loader::Loader};
+use schema::{content::ContentSource, curseforge::{CurseforgeClassId, CurseforgeHit, CurseforgeSearchRequest, CurseforgeSearchResult, CurseforgeSortField}, loader::Loader};
 use strum::IntoEnumIterator;
 use ustr::Ustr;
 
 use crate::{
     component::error_alert::ErrorAlert, entity::{
         DataEntities, instance::ContentStates, metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult}
-    }, icon::PandoraIcon, interface_config::InterfaceConfig, pages::page::Page, format_downloads
+    }, icon::PandoraIcon, interface_config::InterfaceConfig, pages::page::Page, ui, format_downloads
 };
 
 pub struct CurseforgeSearchPage {
@@ -550,42 +550,16 @@ impl CurseforgeSearchPage {
                                         );
                                     },
                                     PrimaryAction::InstallLatest => {
-                                        let Some(install_for) = install_for else {
-                                            window.push_notification((NotificationType::Error, t::instance::unable_to_find()), cx);
-                                            return;
-                                        };
-
-                                        let Some(entry) = data.instances.read(cx).entries.get(&install_for) else {
-                                            window.push_notification((NotificationType::Error, t::instance::unable_to_find()), cx);
-                                            return;
-                                        };
-
-                                        let instance = entry.read(cx);
-                                        let loader = instance.configuration.loader;
-                                        let minecraft_version = instance.configuration.minecraft_version;
-
-                                        let content_install = ContentInstall {
-                                            target: InstallTarget::Instance(instance.id),
-                                            loader,
-                                            minecraft_version,
-                                            servers: [].into(),
-                    files: [
-                                                ContentInstallFile {
-                                                    replace_old: None,
-                                                    path: bridge::install::ContentInstallPath::Automatic,
-                                                    download: ContentDownload::Curseforge {
-                                                        project_id: hit.id,
-                                                        install_dependencies: true,
-                                                    },
-                                                    content_source: ContentSource::CurseforgeProject {
-                                                        project_id: hit.id
-                                                    },
-                                                    reason: ContentInstallReason::Standalone,
-                                                }
-                                            ].into(),
-                                        };
-
-                                        crate::root::start_install(content_install, &data.backend_handle, window, cx);
+                                        // Route through the install dialog so blocked
+                                        // third-party downloads can fall back to the
+                                        // official file page in an installed browser.
+                                        crate::modals::curseforge_install::open(
+                                            hit.clone(),
+                                            install_for,
+                                            &data,
+                                            window,
+                                            cx
+                                        );
                                     },
                                     PrimaryAction::CheckForUpdates => {
                                         let modal_action = ModalAction::default();
@@ -623,6 +597,31 @@ impl CurseforgeSearchPage {
                         }
                     });
 
+                let open_project_page = {
+                    let project_id = hit.id;
+                    let project_title = name.clone();
+                    let data = self.data.clone();
+                    let install_for = self.install_for;
+                    move |window: &mut Window, cx: &mut App| {
+                        let install_for = install_for.and_then(|id| {
+                            crate::entity::instance::InstanceEntries::find_name_by_id(&data.instances, id, cx)
+                        });
+                        let config = InterfaceConfig::get(cx);
+                        let mut new_path: Vec<ui::PageType> = config.page_path.to_vec();
+                        new_path.push(config.main_page.clone());
+                        crate::root::switch_page(
+                            ui::PageType::CurseforgeProject {
+                                project_id,
+                                project_title: project_title.clone(),
+                                install_for,
+                            },
+                            &new_path,
+                            window,
+                            cx,
+                        );
+                    }
+                };
+
                 let item = h_flex()
                     .rounded_lg()
                     .px_4()
@@ -636,10 +635,16 @@ impl CurseforgeSearchPage {
                     .child(image.rounded_lg().size_16().min_w_16().min_h_16())
                     .child(
                         v_flex()
+                            .id(("open-project", index))
                             .h(px(104.0))
                             .flex_grow(1.0)
                             .gap_1()
                             .overflow_hidden()
+                            .cursor_pointer()
+                            .hover(|style| style.underline())
+                            .on_click(move |_, window, cx| {
+                                open_project_page(window, cx);
+                            })
                             .child(
                                 h_flex()
                                     .gap_1()

@@ -2,10 +2,10 @@ use std::{borrow::Cow, io::{BufRead, Read}, sync::{Arc, atomic::Ordering}, time:
 
 use auth::{credentials::AccountCredentials, models::MinecraftAccessToken, secret::PlatformSecretStorage};
 use bridge::{
-    install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget}, instance::{ContentFolder, ContentSummary, ContentType, InstanceID}, keep_alive::KeepAlive, message::{AccountCapesResult, AccountSkinResult, EmbeddedOrRaw, GameOutputMsg, LogFiles, MessageToBackend, MessageToFrontend, QuickPlayLaunch}, meta::MetadataResult, modal_action::{ModalAction, ModalActionVisitUrl, ProgressTrackerFinishType}, serial::AtomicOptionSerial
+    install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget}, instance::{ContentFolder, ContentSummary, ContentType, InstanceID}, keep_alive::KeepAlive, manual_download::ManualCurseforgeDownload, message::{AccountCapesResult, AccountSkinResult, EmbeddedOrRaw, GameOutputMsg, LogFiles, MessageToBackend, MessageToFrontend, QuickPlayLaunch}, meta::MetadataResult, modal_action::{ModalAction, ModalActionVisitUrl, ProgressTrackerFinishType}, serial::AtomicOptionSerial
 };
 use futures::TryFutureExt;
-use schema::{auxiliary::AuxiliaryContentMeta, content::{ContentInstallReason, ContentSource}, curseforge::CurseforgeGetModFilesRequest, loader::Loader, minecraft_profile::{MinecraftProfileResponse, SkinVariant}, modrinth::ModrinthLoader, quickplay::QuickplayPreset, version::{LaunchArgument, LaunchArgumentValue}};
+use schema::{auxiliary::AuxiliaryContentMeta, content::{ContentInstallReason, ContentSource}, curseforge::{CurseforgeGetFilesRequest, CurseforgeGetModFilesRequest}, loader::Loader, minecraft_profile::{MinecraftProfileResponse, SkinVariant}, modrinth::ModrinthLoader, quickplay::QuickplayPreset, version::{LaunchArgument, LaunchArgumentValue}};
 use serde::{Deserialize, Serialize};
 use strum::IntoEnumIterator;
 use tokio::{io::AsyncBufReadExt, sync::{Semaphore, TryAcquireError}};
@@ -13,7 +13,7 @@ use ustr::Ustr;
 use uuid::Uuid;
 
 use crate::{
-    BackendState, CachedMinecraftProfile, LoginError, account::BackendAccount, arcfactory::ArcStrFactory, fs::FolderChanges, instance::Instance, launch::{ArgumentExpansionKey, LaunchError}, log_reader, metadata::{items::{AssetsIndexMetadataItem, CurseforgeChangelogMetadataItem, CurseforgeGetModFilesMetadataItem, CurseforgeSearchMetadataItem, FabricLoaderManifestMetadataItem, ForgeInstallerMavenMetadataItem, MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem, ModrinthChangelogMetadataItem, ModrinthProjectMetadataItem, ModrinthProjectVersionsMetadataItem, ModrinthSearchMetadataItem, ModrinthServerSearchMetadataItem, ModrinthV3VersionUpdateMetadataItem, ModrinthVersionUpdateMetadataItem, MojangJavaRuntimeComponentMetadataItem, MojangJavaRuntimesMetadataItem, NeoforgeInstallerMavenMetadataItem, VersionUpdateParameters, VersionV3LoaderFields, VersionV3UpdateParameters}, manager::MetaLoadError}, mod_metadata::{ContentUpdateAction, ContentUpdateKey}, skin_manager::SkinManager
+    BackendState, CachedMinecraftProfile, LoginError, account::BackendAccount, arcfactory::ArcStrFactory, fs::FolderChanges, instance::Instance, launch::{ArgumentExpansionKey, LaunchError}, log_reader, metadata::{items::{AssetsIndexMetadataItem, CurseforgeChangelogMetadataItem, CurseforgeDescriptionMetadataItem, CurseforgeGetFilesMetadataItem, CurseforgeGetModFilesMetadataItem, CurseforgeProjectItem, CurseforgeSearchMetadataItem, FabricLoaderManifestMetadataItem, ForgeInstallerMavenMetadataItem, MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem, ModrinthChangelogMetadataItem, ModrinthProjectMetadataItem, ModrinthProjectVersionsMetadataItem, ModrinthSearchMetadataItem, ModrinthServerSearchMetadataItem, ModrinthV3VersionUpdateMetadataItem, ModrinthVersionUpdateMetadataItem, MojangJavaRuntimeComponentMetadataItem, MojangJavaRuntimesMetadataItem, NeoforgeInstallerMavenMetadataItem, VersionUpdateParameters, VersionV3LoaderFields, VersionV3UpdateParameters}, manager::MetaLoadError}, mod_metadata::{ContentUpdateAction, ContentUpdateKey}, skin_manager::SkinManager
 };
 
 impl BackendState {
@@ -71,6 +71,14 @@ impl BackendState {
                         bridge::meta::MetadataRequest::CurseforgeChangelog(ref request) => {
                             let (result, handle) = meta.fetch_with_keepalive(CurseforgeChangelogMetadataItem(request), force_reload).await;
                             (result.map(MetadataResult::CurseforgeChangelogResult), handle)
+                        },
+                        bridge::meta::MetadataRequest::CurseforgeProject(ref request) => {
+                            let (result, handle) = meta.fetch_with_keepalive(CurseforgeProjectItem { project_id: request.project_id }, force_reload).await;
+                            (result.map(MetadataResult::CurseforgeProject), handle)
+                        },
+                        bridge::meta::MetadataRequest::CurseforgeDescription(ref request) => {
+                            let (result, handle) = meta.fetch_with_keepalive(CurseforgeDescriptionMetadataItem { project_id: request.project_id }, force_reload).await;
+                            (result.map(MetadataResult::CurseforgeDescription), handle)
                         },
                     };
                     let result = result.map_err(|err| format!("{}", err).into());
@@ -653,6 +661,38 @@ impl BackendState {
                     this.send.send(MessageToFrontend::Refresh);
                 });
             },
+            MessageToBackend::StartManualCurseforgeDownloads { files } => {
+                let this = self.clone();
+                tokio::spawn(async move {
+                    this.create_manual_curseforge_download_session(files, true).await;
+                });
+            },
+            MessageToBackend::StartManualCurseforgeDownloadForFile { project_id, file_id, sha1, filename: _, size: _, name } => {
+                let this = self.clone();
+                tokio::spawn(async move {
+                    let Ok(files) = this.meta.fetch(CurseforgeGetFilesMetadataItem(&CurseforgeGetFilesRequest {
+                        file_ids: vec![file_id],
+                    })).await else {
+                        return;
+                    };
+                    let Some(file) = files.data.iter().find(|file| file.id == file_id) else {
+                        return;
+                    };
+                    let Ok(project) = this.meta.fetch(CurseforgeProjectItem { project_id }).await else {
+                        return;
+                    };
+
+                    let mut manual = ManualCurseforgeDownload::new(file, &project, sha1);
+                    manual.name = name;
+                    this.create_manual_curseforge_download_session(vec![manual], true).await;
+                });
+            },
+            MessageToBackend::ScanManualCurseforgeDownload { path } => {
+                let manual = self.manual_curseforge_downloads.clone();
+                tokio::task::spawn_blocking(move || {
+                    manual.scan_path(&path);
+                });
+            },
             MessageToBackend::CreateInstanceFromFile { file, modal_action } => {
                 let summary = self.mod_metadata_manager.get_path(&file);
 
@@ -1121,7 +1161,7 @@ impl BackendState {
                 let modpack_path = summary.path.clone();
 
                 let mod_copies = self.apply_modpack_and_collect_mods(loader, minecraft_version,
-                    &[summary], &dot_minecraft_dir, &mods_dir, &modal_action).await;
+                    &[summary], &dot_minecraft_dir, &mods_dir, &modal_action, true).await;
 
                 let copy_tracker = modal_action.push_tracker("Copying mod files".into());
                 self.apply_copies_to_mods_dir(mod_copies, &mods_dir, &copy_tracker);
@@ -1363,6 +1403,17 @@ impl BackendState {
                     backend_config.jvm_flags = jvm_flags;
                     backend_config.jvm_binary = jvm_binary;
                 });
+            },
+            MessageToBackend::SetAllowModEditsWhileRunning { enabled } => {
+                self.config.lock().modify(|backend_config| {
+                    backend_config.allow_mod_edits_while_running = enabled;
+                });
+
+                if enabled {
+                    // Instances which are currently running with a frozen mods folder have to be
+                    // unfrozen, so that changes made to the mods folder are not reverted
+                    self.unfreeze_all_mods_folders();
+                }
             },
             MessageToBackend::CleanupOldLogFiles { instance: id } => {
                 let mut deleted = 0;

@@ -9,7 +9,7 @@ use gpui_component::{
 use relative_path::RelativePath;
 use rustc_hash::{FxHashMap, FxHashSet};
 use schema::{
-    content::{ContentInstallReason, ContentSource}, curseforge::{CURSEFORGE_RELATION_TYPE_REQUIRED_DEPENDENCY, CurseforgeClassId, CurseforgeFile, CurseforgeGetModFilesRequest, CurseforgeGetModFilesResult, CurseforgeHit, CurseforgeModLoaderType, CurseforgeReleaseType}, loader::Loader
+    content::{ContentInstallReason, ContentSource}, curseforge::{CURSEFORGE_RELATION_TYPE_REQUIRED_DEPENDENCY, CurseforgeClassId, CurseforgeFile, CurseforgeGetModFilesRequest, CurseforgeGetModFilesResult, CurseforgeHit, CurseforgeModLoaderType, CurseforgeProject, CurseforgeReleaseType, FileIndex}, loader::Loader
 };
 use strum::IntoEnumIterator;
 use ustr::Ustr;
@@ -34,6 +34,7 @@ struct InstallDialog {
     data: DataEntities,
     project_type: CurseforgeClassId,
     project_id: u32,
+    project_page_url: Arc<str>,
 
     version_matrix: FxHashMap<&'static str, VersionMatrixLoaders>,
     instances: Option<Entity<SelectState<InstanceDropdown>>>,
@@ -57,6 +58,23 @@ struct InstallDialog {
     mod_versions_retry_task: Task<()>,
 }
 
+fn curseforge_project_url(slug: &str, class_id: CurseforgeClassId) -> Arc<str> {
+    let section = match class_id {
+        CurseforgeClassId::Mod => "mc-mods",
+        CurseforgeClassId::Modpack => "modpacks",
+        CurseforgeClassId::Resourcepack => "resource-packs",
+        CurseforgeClassId::Shader => "shader-packs",
+        CurseforgeClassId::Datapack => "datapacks",
+        CurseforgeClassId::World => "worlds",
+        CurseforgeClassId::BukkitPlugin => "bukkit-plugins",
+        CurseforgeClassId::BedrockAddon => "bedrock",
+        CurseforgeClassId::Customization => "customization",
+        CurseforgeClassId::Other => "mc-mods",
+    };
+
+    format!("https://www.curseforge.com/minecraft/{section}/{slug}").into()
+}
+
 pub fn open(
     hit: CurseforgeHit,
     install_for: Option<InstanceID>,
@@ -64,14 +82,71 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let name = SharedString::new(hit.name.clone());
-    let title: SharedString = t::instance::content::install::title(&hit.name).into();
     let project_type = hit.class_id
         .map(CurseforgeClassId::from_u32)
         .unwrap_or_default();
 
+    open_internal(
+        hit.name.clone(),
+        project_type,
+        hit.id,
+        hit.latest_files_indexes.clone(),
+        curseforge_project_url(&hit.slug, project_type),
+        install_for,
+        data,
+        window,
+        cx,
+    );
+}
+
+pub fn open_for_project(
+    project: &CurseforgeProject,
+    install_for: Option<InstanceID>,
+    data: &DataEntities,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let project_type = project.class_id
+        .map(CurseforgeClassId::from_u32)
+        .unwrap_or_default();
+
+    let project_page_url = if project.links.website_url.is_empty() {
+        project.slug.as_deref()
+            .map(|slug| curseforge_project_url(slug, project_type))
+            .unwrap_or_else(|| curseforge_project_url(&*project.name, project_type))
+    } else {
+        project.links.website_url.clone()
+    };
+
+    open_internal(
+        project.name.clone(),
+        project_type,
+        project.id,
+        project.latest_files_indexes.clone(),
+        project_page_url,
+        install_for,
+        data,
+        window,
+        cx,
+    );
+}
+
+fn open_internal(
+    project_name: Arc<str>,
+    project_type: CurseforgeClassId,
+    project_id: u32,
+    latest_files_indexes: Arc<[FileIndex]>,
+    project_page_url: Arc<str>,
+    install_for: Option<InstanceID>,
+    data: &DataEntities,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let name = SharedString::new(project_name.clone());
+    let title: SharedString = t::instance::content::install::title(&project_name).into();
+
     let mut version_matrix: FxHashMap<&'static str, VersionMatrixLoaders> = FxHashMap::default();
-    for version in hit.latest_files_indexes.iter() {
+    for version in latest_files_indexes.iter() {
         let mod_loader = version.mod_loader
             .map(CurseforgeModLoaderType::from_u32)
             .unwrap_or(CurseforgeModLoaderType::Any);
@@ -134,7 +209,8 @@ pub fn open(
             name: name.into(),
             data: data.clone(),
             project_type,
-            project_id: hit.id,
+            project_id,
+            project_page_url: project_page_url.clone(),
             version_matrix,
             instances: None,
             unsupported_instances: 0,
@@ -196,7 +272,8 @@ pub fn open(
             name: name.into(),
             data: data.clone(),
             project_type,
-            project_id: hit.id,
+            project_id,
+            project_page_url: project_page_url.clone(),
             version_matrix,
             instances,
             unsupported_instances,
@@ -393,19 +470,34 @@ impl InstallDialog {
                         return;
                     };
 
-                    let Some(download_url) = selected_file.download_url.clone() else {
-                        window.push_notification((NotificationType::Error, t::instance::content::install::no_third_party_downloads()), cx);
-                        return;
+                    let download = match selected_file.download_url.clone() {
+                        Some(download_url) => ContentDownload::Url {
+                            url: download_url,
+                            sha1: hash,
+                            size: selected_file.file_length as usize,
+                        },
+                        None => {
+                            // Author disabled third-party downloads: install via the
+                            // official CurseForge browser page, then copy into the instance.
+                            let mut page_url = this.project_page_url.trim_end_matches('/').to_string();
+                            use std::fmt::Write;
+                            _ = write!(&mut page_url, "/download/{}", selected_file.id);
+                            ContentDownload::ManualCurseforge {
+                                project_id: this.project_id,
+                                file_id: selected_file.id,
+                                sha1: hash,
+                                size: selected_file.file_length,
+                                filename: selected_file.file_name.clone(),
+                                name: this.name.clone().into(),
+                                page_url: page_url.into(),
+                            }
+                        },
                     };
 
                     files.push(ContentInstallFile {
                         replace_old: None,
                         path: bridge::install::ContentInstallPath::Safe(path),
-                        download: ContentDownload::Url {
-                            url: download_url,
-                            sha1: hash,
-                            size: selected_file.file_length as usize,
-                        },
+                        download,
                         content_source: ContentSource::CurseforgeProject {
                             project_id: this.project_id
                         },

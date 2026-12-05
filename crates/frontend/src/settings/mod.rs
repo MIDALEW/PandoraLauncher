@@ -89,6 +89,24 @@ impl SettingsRoot {
         self.update_backend_configuration(cx);
     }
 
+    pub fn set_allow_mod_edits_while_running(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.actual_backend_config.is_some() {
+            self.on_receive_backend_config = if self.temp_backend_config.is_some() {
+                OnReceiveBackendConfig::RequestAgainThenClearTemp
+            } else {
+                OnReceiveBackendConfig::ClearTemp
+            };
+            let pending = self.temp_backend_config.get_or_insert_with(|| self.actual_backend_config.clone().unwrap());
+            pending.allow_mod_edits_while_running = enabled;
+        }
+
+        self.backend_handle.send(MessageToBackend::SetAllowModEditsWhileRunning {
+            enabled,
+        });
+
+        self.update_backend_configuration(cx);
+    }
+
     pub fn select_file(
         &mut self,
         message: &'static str,

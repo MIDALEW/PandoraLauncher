@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use schema::{curseforge::{CurseforgeChangelogRequest, CurseforgeChangelogResult, CurseforgeGetModFilesRequest, CurseforgeGetModFilesResult, CurseforgeSearchRequest, CurseforgeSearchResult}, fabric_loader_manifest::FabricLoaderManifest, forge::{ForgeMavenManifest, NeoforgeMavenManifest}, modrinth::{ModrinthChangelogRequest, ModrinthChangelogResult, ModrinthProjectRequest, ModrinthProjectResult, ModrinthProjectVersionsRequest, ModrinthProjectVersionsResult, ModrinthSearchRequest, ModrinthSearchResult, ModrinthServerSearchRequest, ModrinthServerSearchResult}, version_manifest::MinecraftVersionManifest};
+use schema::{curseforge::{CurseforgeChangelogRequest, CurseforgeChangelogResult, CurseforgeDescriptionRequest, CurseforgeDescriptionResult, CurseforgeGetModFilesRequest, CurseforgeGetModFilesResult, CurseforgeProject, CurseforgeProjectRequest, CurseforgeSearchRequest, CurseforgeSearchResult}, fabric_loader_manifest::FabricLoaderManifest, forge::{ForgeMavenManifest, NeoforgeMavenManifest}, modrinth::{ModrinthChangelogRequest, ModrinthChangelogResult, ModrinthProjectRequest, ModrinthProjectResult, ModrinthProjectVersionsRequest, ModrinthProjectVersionsResult, ModrinthSearchRequest, ModrinthSearchResult, ModrinthServerSearchRequest, ModrinthServerSearchResult}, version_manifest::MinecraftVersionManifest};
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MetadataRequest {
@@ -16,6 +16,8 @@ pub enum MetadataRequest {
     CurseforgeSearch(CurseforgeSearchRequest),
     CurseforgeGetModFiles(CurseforgeGetModFilesRequest),
     CurseforgeChangelog(CurseforgeChangelogRequest),
+    CurseforgeProject(CurseforgeProjectRequest),
+    CurseforgeDescription(CurseforgeDescriptionRequest),
 }
 
 #[derive(Debug)]
@@ -32,4 +34,6 @@ pub enum MetadataResult {
     CurseforgeSearchResult(Arc<CurseforgeSearchResult>),
     CurseforgeGetModFilesResult(Arc<CurseforgeGetModFilesResult>),
     CurseforgeChangelogResult(Arc<CurseforgeChangelogResult>),
+    CurseforgeProject(Arc<CurseforgeProject>),
+    CurseforgeDescription(Arc<CurseforgeDescriptionResult>),
 }
