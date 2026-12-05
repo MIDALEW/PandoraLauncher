@@ -4,8 +4,9 @@ use chrono::{DateTime, Utc};
 use oauth2::{CsrfToken, PkceCodeVerifier};
 use serde::{Deserialize, Serialize};
 use url::Url;
+use uuid::Uuid;
 
-pub struct MinecraftAccessToken(pub(crate) Arc<str>);
+pub struct MinecraftAccessToken(pub Arc<str>);
 
 impl MinecraftAccessToken {
     pub fn secret(&self) -> &str {
@@ -107,4 +108,55 @@ pub struct MinecraftLoginWithXboxResponse {
     pub username: Arc<str>,
     pub access_token: Arc<str>,
     pub expires_in: usize,
+}
+
+#[derive(Deserialize)]
+pub struct MinecraftProfileResponse {
+    pub id: Uuid,
+    pub name: Arc<str>,
+    pub skins: Vec<MinecraftProfileSkin>,
+    #[serde(default)]
+    pub capes: Vec<MinecraftProfileCape>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct MinecraftProfileSkin {
+    pub id: Option<Uuid>,
+    pub url: Arc<str>,
+    pub state: SkinState,
+    pub variant: SkinVariant,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct MinecraftProfileCape {
+    pub id: Uuid,
+    pub url: Arc<str>,
+    #[serde(default)]
+    pub state: CapeState,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Deserialize, Default)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum CapeState {
+    Active,
+    #[serde(other)]
+    #[default]
+    Inactive,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum SkinState {
+    Active,
+    #[serde(other)]
+    Inactive,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum SkinVariant {
+    Classic,
+    Slim,
+    #[serde(other)]
+    Other,
 }

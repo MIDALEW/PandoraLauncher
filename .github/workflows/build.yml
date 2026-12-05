@@ -36,6 +36,9 @@ jobs:
         with:
           targets: ${{ matrix.platform.target }}
 
+      - name: Vendor dependencies
+        run: ./vendor.sh
+
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}

@@ -1,49 +1,54 @@
-use std::{hash::{DefaultHasher, Hash, Hasher}, sync::{
-    Arc, atomic::{AtomicUsize, Ordering}
-}};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use bridge::{
-    handle::BackendHandle, instance::{ContentSummary, ContentType, InstanceContentID, InstanceContentSummary, InstanceID, UNKNOWN_CONTENT_SUMMARY}, message::MessageToBackend, modal_action::ModalAction
+    content_label::{global_content_keys, modpack_file_source},
+    handle::BackendHandle,
+    instance::{
+        ContentFolder, ContentSummary, ContentType, InstanceContentID, InstanceContentSummary, InstanceID,
+        UNKNOWN_CONTENT_SUMMARY,
+    },
+    message::MessageToBackend,
+    modal_action::ModalAction,
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Disableable, IndexPath, Sizable, button::{Button, ButtonVariants}, h_flex, list::{ListDelegate, ListItem, ListState}, spinner::Spinner, switch::Switch, v_flex
+    ActiveTheme, Disableable, IndexPath, Sizable, Size,
+    button::{Button, ButtonVariants},
+    h_flex,
+    list::{ListDelegate, ListItem, ListState},
+    menu::{ContextMenuExt, PopupMenuItem},
+    spinner::Spinner,
+    switch::Switch,
+    v_flex,
 };
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
-use schema::{content::ContentSource, loader::Loader, text_component::FlatTextComponent};
+use schema::{
+    content::ContentSource,
+    content_label::{ContentLabel, GlobalContentLabel, child_label_keys, find_child_label, find_global_label},
+    loader::Loader,
+    text_component::FlatTextComponent,
+};
 use strum::IntoEnumIterator;
 use ustr::Ustr;
 
-use crate::{component::error_alert::ErrorAlert, entity::{DataEntities, instance::InstanceEntries}, icon::PandoraIcon, interface_config::{InstanceContentSortKey, InterfaceConfig}, png_render_cache, ui::PageType};
-
-fn open_project_page(
-    content_source: &ContentSource,
-    project_title: SharedString,
-    id: InstanceID,
-    data: &DataEntities,
-    cx: &App,
-) -> Option<(PageType, Vec<PageType>)> {
-    let install_for = InstanceEntries::find_name_by_id(&data.instances, id, cx);
-    let page = match content_source {
-        ContentSource::ModrinthProject { project_id } => PageType::ModrinthProject {
-            project_id: SharedString::from(project_id.as_ref()),
-            project_title,
-            install_for,
-            install_for_server: None,
-        },
-        ContentSource::CurseforgeProject { project_id } => PageType::CurseforgeProject {
-            project_id: *project_id,
-            project_title,
-            install_for,
-        },
-        _ => return None,
-    };
-    let cfg = InterfaceConfig::get(cx);
-    let mut breadcrumbs = cfg.page_path.to_vec();
-    breadcrumbs.push(cfg.main_page.clone());
-    Some((page, breadcrumbs))
-}
+use crate::{
+    component::{
+        content_label::{self, LabelMenu, LabelTarget},
+        error_alert::ErrorAlert,
+    },
+    entity::DataEntities,
+    icon::PandoraIcon,
+    interface_config::{ContentListDisplay, InstanceContentSortKey, InterfaceConfig},
+    png_render_cache,
+};
 
 #[derive(Clone)]
 struct ContentEntryChild {
@@ -58,6 +63,9 @@ struct ContentEntryChild {
     parent_enabled: bool,
     disabled_third_party_downloads: bool,
     is_missing: bool,
+    label: ContentLabel,
+    /// What the label is filed under in the modpack's auxiliary file, best first.
+    label_keys: Arc<[Arc<str>]>,
 }
 
 impl ContentEntryChild {
@@ -78,11 +86,10 @@ impl ContentEntryChild {
                 let name_b = &*other.path;
                 lexical_sort::natural_lexical_cmp(name_a, name_b)
             },
-            InstanceContentSortKey::ModifiedTime => {
-                std::cmp::Ordering::Equal
-            },
-            InstanceContentSortKey::FileSize => {
-                self.filesize.cmp(&other.filesize).reverse()
+            InstanceContentSortKey::ModifiedTime => std::cmp::Ordering::Equal,
+            InstanceContentSortKey::FileSize => self.filesize.cmp(&other.filesize).reverse(),
+            InstanceContentSortKey::Category => {
+                content_label::compare_categories(self.label.category.as_deref(), other.label.category.as_deref())
             },
         }
     }
@@ -95,6 +102,7 @@ enum SummaryOrChild {
 
 pub struct ContentListDelegate {
     id: InstanceID,
+    content_folder: ContentFolder,
     for_loader: Loader,
     for_version: Ustr,
     backend_handle: BackendHandle,
@@ -103,10 +111,14 @@ pub struct ContentListDelegate {
     enabled_first: bool,
     loading: bool,
     content: Vec<InstanceContentSummary>,
+    global_labels: Vec<GlobalContentLabel>,
     searched: Option<Vec<SummaryOrChild>>,
     children: Vec<Vec<ContentEntryChild>>,
+    /// Whether any row is a modpack whose files can be expanded below it.
+    has_expandable_rows: bool,
     expanded: Arc<AtomicUsize>,
     confirming_delete: Arc<Mutex<FxHashSet<u64>>>,
+    confirming_delete_children: Arc<Mutex<FxHashSet<u64>>>,
     updating: Arc<Mutex<FxHashSet<u64>>>,
     last_query: SharedString,
     selected: FxHashSet<u64>,
@@ -117,6 +129,7 @@ pub struct ContentListDelegate {
 impl ContentListDelegate {
     pub fn new(
         id: InstanceID,
+        content_folder: ContentFolder,
         data: &DataEntities,
         for_loader: Loader,
         for_version: Ustr,
@@ -126,6 +139,7 @@ impl ContentListDelegate {
     ) -> Self {
         Self {
             id,
+            content_folder,
             for_loader,
             for_version,
             backend_handle: data.backend_handle.clone(),
@@ -134,10 +148,13 @@ impl ContentListDelegate {
             enabled_first,
             loading: true,
             content: Vec::new(),
+            global_labels: Vec::new(),
             searched: None,
             children: Vec::new(),
+            has_expandable_rows: false,
             expanded: Arc::new(AtomicUsize::new(0)),
             confirming_delete: Default::default(),
+            confirming_delete_children: Default::default(),
             updating,
             last_query: SharedString::new_static(""),
             selected: FxHashSet::default(),
@@ -151,17 +168,124 @@ impl ContentListDelegate {
         self.enabled_first = enabled_first;
     }
 
-    pub fn render_summary(&self, summary: &InstanceContentSummary, selected: bool, expand_index: Option<usize>, cx: &mut Context<ListState<Self>>) -> ListItem {
-        let icon = if let Some(png_icon) = summary.content_summary.png_icon.as_ref() {
-            png_render_cache::render(png_icon.clone(), cx)
+    /// How this list's rows are laid out. Read from the config on every render rather than kept
+    /// here, so every list showing the same kind of content agrees.
+    fn display(&self, cx: &App) -> ContentListDisplay {
+        InterfaceConfig::get(cx).content_list_display(self.content_folder)
+    }
+
+    /// The label menu for a right-click on the row `element_id`. Like the row's own buttons, it
+    /// acts on the whole selection when the row is part of it, and on the row alone otherwise.
+    /// The project a row is linked to, and the name to title its page with. Content that isn't
+    /// linked to a Modrinth or CurseForge project has no page.
+    fn project_page_for(&self, element_id: u64) -> Option<(ContentSource, SharedString)> {
+        let summary = self.content.iter().find(|summary| summary.filename_hash == element_id)?;
+        if !matches!(
+            summary.content_source,
+            ContentSource::ModrinthProject { .. } | ContentSource::CurseforgeProject { .. }
+        ) {
+            return None;
+        }
+        let title = match &summary.content_summary.name {
+            Some(name) => SharedString::new(name.clone()),
+            None => SharedString::from(display_filename(&summary.filename).to_string()),
+        };
+        Some((summary.content_source.clone(), title))
+    }
+
+    /// For a client instance's datapacks: the files a right-click acts on, which are the whole
+    /// selection when the row is part of it, and the instance's worlds to add them to.
+    fn datapacks_for_world_menu(
+        &self,
+        element_id: u64,
+        cx: &App,
+    ) -> Option<(Vec<Arc<std::path::Path>>, Arc<[bridge::instance::InstanceWorldSummary]>)> {
+        if self.content_folder != ContentFolder::Datapacks {
+            return None;
+        }
+        let entry = self.data.instances.read(cx).entries.get(&self.id)?.read(cx);
+        if entry.configuration.server.is_some() {
+            return None;
+        }
+        let worlds = entry.worlds.read(cx).clone().unwrap_or_default();
+        let paths = if self.is_selected(element_id) {
+            self.content
+                .iter()
+                .filter(|summary| self.is_selected(summary.filename_hash))
+                .map(|summary| summary.path.clone())
+                .collect()
         } else {
-            gpui::img(ImageSource::Resource(Resource::Embedded("images/default_mod.png".into())))
+            self.content
+                .iter()
+                .find(|summary| summary.filename_hash == element_id)
+                .map(|summary| vec![summary.path.clone()])?
+        };
+        Some((paths, worlds))
+    }
+
+    /// The files "Set project" links, which is the whole selection when the row is part of it, and
+    /// the name to title the dialog with.
+    fn set_project_targets(&self, element_id: u64) -> Option<(Arc<[[u8; 20]]>, SharedString)> {
+        let clicked = self.content.iter().find(|summary| summary.filename_hash == element_id)?;
+        let hashes: Arc<[[u8; 20]]> = if self.is_selected(element_id) {
+            self.content
+                .iter()
+                .filter(|summary| self.is_selected(summary.filename_hash))
+                .map(|summary| summary.content_summary.hash)
+                .collect()
+        } else {
+            Arc::from([clicked.content_summary.hash])
+        };
+        let name = match &clicked.content_summary.name {
+            Some(name) => SharedString::new(name.clone()),
+            None => SharedString::from(display_filename(&clicked.filename).to_string()),
+        };
+        Some((hashes, name))
+    }
+
+    fn open_project_page(&self, element_id: u64, window: &mut Window, cx: &mut App) {
+        if let Some((source, title)) = self.project_page_for(element_id) {
+            defer_open_project_page(source, title, self.id, self.data.clone(), window, cx);
+        }
+    }
+
+    fn label_menu_for(&self, element_id: u64) -> Option<LabelMenu> {
+        let clicked = self.content.iter().find(|summary| summary.filename_hash == element_id)?;
+        let targets: Vec<&InstanceContentSummary> = if self.is_selected(element_id) {
+            self.content.iter().filter(|summary| self.is_selected(summary.filename_hash)).collect()
+        } else {
+            vec![clicked]
         };
 
-        let (desc1, desc2) = create_descriptions(summary.content_summary.name.clone(),
-            summary.content_summary.version_str.clone(), summary.content_summary.authors.clone(),
-            summary.content_summary.rich_description.clone(),
-            !summary.enabled, summary.filename.clone(), cx.theme().muted_foreground);
+        Some(LabelMenu {
+            target: LabelTarget::Content {
+                instance: self.id,
+                content_ids: targets.iter().map(|summary| summary.id).collect(),
+            },
+            labels: targets.iter().map(|summary| summary.label.clone()).collect(),
+            preview_name: SharedString::from(display_filename(&clicked.filename).to_string()),
+            backend_handle: self.backend_handle.clone(),
+        })
+    }
+
+    pub fn render_summary(
+        &self,
+        summary: &InstanceContentSummary,
+        selected: bool,
+        expand_index: Option<usize>,
+        cx: &mut Context<ListState<Self>>,
+    ) -> ListItem {
+        let display = self.display(cx);
+        let compact = display.is_compact();
+        let button_size = if compact { Size::Small } else { Size::Medium };
+
+        let (tint, category_color) = {
+            let categories = &InterfaceConfig::get(cx).content_categories;
+            (
+                content_label::resolve_color(&summary.label, categories),
+                content_label::category_color(summary.label.category.as_deref(), categories),
+            )
+        };
 
         let id = self.id;
         let data = self.data.clone();
@@ -179,46 +303,59 @@ impl ContentListDelegate {
                     cx.stop_propagation();
                     let delegate = this.delegate();
                     if delegate.is_selected(element_id) {
-                        let content_ids = delegate.content.iter().filter_map(|summary| {
-                            delegate.is_selected(summary.filename_hash).then(|| summary.id)
-                        }).collect();
+                        let content_ids = delegate
+                            .content
+                            .iter()
+                            .filter_map(|summary| delegate.is_selected(summary.filename_hash).then(|| summary.id))
+                            .collect();
 
                         backend_handle.send(MessageToBackend::DeleteContent { id, content_ids });
                     } else {
-                        backend_handle.send(MessageToBackend::DeleteContent { id, content_ids: vec![content_id] });
+                        backend_handle.send(MessageToBackend::DeleteContent {
+                            id,
+                            content_ids: vec![content_id],
+                        });
                     }
                 })
             })
         } else {
             let confirming_delete = self.confirming_delete.clone();
             let backend_handle = self.backend_handle.clone();
-            Button::new(("delete", element_id)).danger().icon(PandoraIcon::Trash2).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                let delegate = this.delegate();
+            Button::new(("delete", element_id))
+                .danger()
+                .icon(PandoraIcon::Trash2)
+                .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    let delegate = this.delegate();
 
-                // If quick_delete_mods is enabled and shift clicking, delete instantly
-                if InterfaceConfig::get(cx).quick_delete_mods && click.modifiers().shift {
-                    if delegate.is_selected(element_id) {
-                        let content_ids = delegate.content.iter().filter_map(|summary| {
-                            delegate.is_selected(summary.filename_hash).then(|| summary.id)
-                        }).collect();
+                    // If quick_delete_mods is enabled and shift clicking, delete instantly
+                    if InterfaceConfig::get(cx).quick_delete_mods && click.modifiers().shift {
+                        if delegate.is_selected(element_id) {
+                            let content_ids = delegate
+                                .content
+                                .iter()
+                                .filter_map(|summary| delegate.is_selected(summary.filename_hash).then(|| summary.id))
+                                .collect();
 
-                        backend_handle.send(MessageToBackend::DeleteContent { id, content_ids });
-                    } else {
-                        backend_handle.send(MessageToBackend::DeleteContent { id, content_ids: vec![content_id] });
+                            backend_handle.send(MessageToBackend::DeleteContent { id, content_ids });
+                        } else {
+                            backend_handle.send(MessageToBackend::DeleteContent {
+                                id,
+                                content_ids: vec![content_id],
+                            });
+                        }
+                        return;
                     }
-                    return;
-                }
 
-                let mut confirming_delete = confirming_delete.lock();
-                confirming_delete.clear();
-                if delegate.is_selected(element_id) {
-                    confirming_delete.extend(&delegate.selected);
-                    confirming_delete.extend(&delegate.selected_range);
-                } else {
-                    confirming_delete.insert(element_id);
-                }
-            }))
+                    let mut confirming_delete = confirming_delete.lock();
+                    confirming_delete.clear();
+                    if delegate.is_selected(element_id) {
+                        confirming_delete.extend(&delegate.selected);
+                        confirming_delete.extend(&delegate.selected_range);
+                    } else {
+                        confirming_delete.insert(element_id);
+                    }
+                }))
         };
 
         let status = summary.update.status_if_matches(self.for_loader, self.for_version.as_str());
@@ -243,47 +380,51 @@ impl ContentListDelegate {
             bridge::instance::ContentUpdateStatus::Unknown | bridge::instance::ContentUpdateStatus::ManualInstall => {
                 if summary.content_source == ContentSource::Manual {
                     Some(
-                        Button::new(("update", element_id)).warning().icon(PandoraIcon::FileQuestionMark)
-                            .tooltip(t::instance::content::change_version::installed_manually())
+                        Button::new(("update", element_id))
+                            .warning()
+                            .icon(PandoraIcon::FileQuestionMark)
+                            .tooltip(t::instance::content::change_version::installed_manually()),
                     )
                 } else {
                     Some(
-                        Button::new(("update", element_id)).icon(PandoraIcon::ArrowLeftRight)
+                        Button::new(("update", element_id))
+                            .icon(PandoraIcon::ArrowLeftRight)
                             .loading(is_loading)
                             .tooltip(t::instance::content::change_version::button(source_name))
-                            .on_click(open_change_version.clone())
+                            .on_click(open_change_version.clone()),
                     )
                 }
             },
-            bridge::instance::ContentUpdateStatus::ErrorNotFound => {
-                Some(
-                    Button::new(("update", element_id)).danger().icon(PandoraIcon::TriangleAlert)
-                        .loading(is_loading)
-                        .tooltip(t::instance::content::change_version::no_compatible_versions())
-                        .on_click(open_change_version.clone())
-                )
-            },
-            bridge::instance::ContentUpdateStatus::ErrorInvalidHash => {
-                Some(
-                    Button::new(("update", element_id)).danger().icon(PandoraIcon::TriangleAlert)
-                        .loading(is_loading)
-                        .tooltip(t::instance::content::update::check::invalid_hash_error())
-                        .on_click(open_change_version.clone())
-                )
-            },
-            bridge::instance::ContentUpdateStatus::AlreadyUpToDate => {
-                Some(
-                    Button::new(("update", element_id)).icon(PandoraIcon::ArrowLeftRight)
-                        .loading(is_loading)
-                        .tooltip(t::instance::content::change_version::up_to_date())
-                        .on_click(open_change_version.clone())
-                )
-            },
+            bridge::instance::ContentUpdateStatus::ErrorNotFound => Some(
+                Button::new(("update", element_id))
+                    .danger()
+                    .icon(PandoraIcon::TriangleAlert)
+                    .loading(is_loading)
+                    .tooltip(t::instance::content::change_version::no_compatible_versions())
+                    .on_click(open_change_version.clone()),
+            ),
+            bridge::instance::ContentUpdateStatus::ErrorInvalidHash => Some(
+                Button::new(("update", element_id))
+                    .danger()
+                    .icon(PandoraIcon::TriangleAlert)
+                    .loading(is_loading)
+                    .tooltip(t::instance::content::update::check::invalid_hash_error())
+                    .on_click(open_change_version.clone()),
+            ),
+            bridge::instance::ContentUpdateStatus::AlreadyUpToDate => Some(
+                Button::new(("update", element_id))
+                    .icon(PandoraIcon::ArrowLeftRight)
+                    .loading(is_loading)
+                    .tooltip(t::instance::content::change_version::up_to_date())
+                    .on_click(open_change_version.clone()),
+            ),
             bridge::instance::ContentUpdateStatus::Modrinth | bridge::instance::ContentUpdateStatus::Curseforge => {
                 let updating = self.updating.clone();
                 let backend_handle = self.backend_handle.clone();
                 Some(
-                    Button::new(("update", element_id)).success().icon(PandoraIcon::Download)
+                    Button::new(("update", element_id))
+                        .success()
+                        .icon(PandoraIcon::Download)
                         .loading(is_loading)
                         .tooltip(t::instance::content::change_version::update_available(source_name))
                         .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
@@ -297,18 +438,36 @@ impl ContentListDelegate {
                             let delegate = this.delegate_mut();
                             if delegate.is_selected(element_id) {
                                 for summary in &delegate.content {
-                                    if delegate.is_selected(summary.filename_hash) && summary.update.can_update(delegate.for_loader, delegate.for_version.as_str()) {
-                                        crate::root::update_single_mod(id, summary.id, summary.filename_hash, &updating, &backend_handle, window, cx);
+                                    if delegate.is_selected(summary.filename_hash)
+                                        && summary.update.can_update(delegate.for_loader, delegate.for_version.as_str())
+                                    {
+                                        crate::root::update_single_mod(
+                                            id,
+                                            summary.id,
+                                            summary.filename_hash,
+                                            &updating,
+                                            &backend_handle,
+                                            window,
+                                            cx,
+                                        );
                                     }
                                 }
                                 delegate.selected.clear();
                                 delegate.selected_range.clear();
                                 delegate.last_clicked_non_range = None;
                             } else {
-                                crate::root::update_single_mod(id, content_id, element_id, &updating, &backend_handle, window, cx);
+                                crate::root::update_single_mod(
+                                    id,
+                                    content_id,
+                                    element_id,
+                                    &updating,
+                                    &backend_handle,
+                                    window,
+                                    cx,
+                                );
                             }
                             cx.notify();
-                        }))
+                        })),
                 )
             },
         };
@@ -344,20 +503,29 @@ impl ContentListDelegate {
         }
 
         let unzip_button = if summary.content_summary.extra.modpack_files().is_some() {
-            Some(Button::new(("unzip", element_id))
-                .outline()
-                .icon(PandoraIcon::PackageOpen)
-                .tooltip(t::instance::content::unzip::tooltip())
-                .on_click({
-                    let instance_id = self.id;
-                    let content_id = summary.id;
-                    let content_title = summary.filename.clone();
-                    let backend_handle = self.backend_handle.clone();
-                    move |_: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        crate::modals::unzip_modpack::open_unzip_modpack(instance_id, content_id, &content_title, backend_handle.clone(), window, cx);
-                    }
-                }))
+            Some(
+                Button::new(("unzip", element_id))
+                    .outline()
+                    .icon(PandoraIcon::PackageOpen)
+                    .tooltip(t::instance::content::unzip::tooltip())
+                    .on_click({
+                        let instance_id = self.id;
+                        let content_id = summary.id;
+                        let content_title = summary.filename.clone();
+                        let backend_handle = self.backend_handle.clone();
+                        move |_: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            crate::modals::unzip_modpack::open_unzip_modpack(
+                                instance_id,
+                                content_id,
+                                &content_title,
+                                backend_handle.clone(),
+                                window,
+                                cx,
+                            );
+                        }
+                    }),
+            )
         } else {
             None
         };
@@ -367,6 +535,7 @@ impl ContentListDelegate {
         let toggle_control = Switch::new(("toggle", element_id))
             .checked(summary.enabled)
             .disabled(!summary.can_toggle)
+            .when(compact, |this| this.small())
             .when(summary.can_toggle, |this| {
                 this.on_click(cx.listener(move |this, checked, window, cx| {
                     cx.stop_propagation();
@@ -374,13 +543,17 @@ impl ContentListDelegate {
 
                     let delegate = this.delegate();
                     if delegate.is_selected(element_id) {
-                        let content_ids = delegate.content.iter().filter_map(|summary| {
-                            if delegate.is_selected(summary.filename_hash) {
-                                Some(summary.id)
-                            } else {
-                                None
-                            }
-                        }).collect();
+                        let content_ids = delegate
+                            .content
+                            .iter()
+                            .filter_map(|summary| {
+                                if delegate.is_selected(summary.filename_hash) {
+                                    Some(summary.id)
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
 
                         backend_handle.send(MessageToBackend::SetContentEnabled {
                             id,
@@ -398,14 +571,14 @@ impl ContentListDelegate {
             })
             .px_2();
 
-        let controls = if let Some(expand_index) = expand_index {
+        let expand_control = expand_index.map(|expand_index| {
             let expand_icon = if self.expanded.load(Ordering::Relaxed) == expand_index {
                 PandoraIcon::ArrowDown
             } else {
                 PandoraIcon::ArrowRight
             };
 
-            let expand_control = Button::new(("expand", element_id)).icon(expand_icon).compact().small().info().on_click({
+            Button::new(("expand", element_id)).icon(expand_icon).compact().small().info().on_click({
                 let expanded = self.expanded.clone();
                 move |_, _, _| {
                     let value = expanded.load(Ordering::Relaxed);
@@ -415,133 +588,309 @@ impl ContentListDelegate {
                         expanded.store(expand_index, Ordering::Relaxed);
                     }
                 }
-            });
+            })
+        });
 
+        let controls = if compact {
+            // The expand button sits beside the toggle rather than under it, keeping the row one line
+            // tall. Rows that can't expand keep its space, so every filename starts in the same place.
+            let expand_slot = match expand_control {
+                Some(expand_control) => Some(expand_control.into_any_element()),
+                None if self.searched.is_none() && self.has_expandable_rows => {
+                    Some(div().w_6().flex_none().into_any_element())
+                },
+                None => None,
+            };
+            h_flex().gap_1().child(toggle_control).children(expand_slot).into_any_element()
+        } else if let Some(expand_control) = expand_control {
             v_flex()
                 .items_center()
                 .gap_1()
                 .child(toggle_control)
-                .child(expand_control).into_any_element()
+                .child(expand_control)
+                .into_any_element()
         } else {
             toggle_control.into_any_element()
         };
 
-        let mut item_content = h_flex()
-            .gap_1()
-            .child(controls)
-            .child(icon.size_16().min_w_16().min_h_16().grayscale(!summary.enabled))
-            .when(!summary.enabled, |this| this.line_through())
-            .line_height(rems(1.2))
-            .child(desc1.pl_2())
-            .when_some(desc2, |div, desc2| div.child(desc2))
-            .border_1()
-            .when(selected, |content| content.border_color(cx.theme().selection).bg(cx.theme().selection.alpha(0.2)));
-
         let mut right_buttons = Vec::new();
+        if let Some(category) = &summary.label.category {
+            right_buttons.push(content_label::category_chip(category, category_color, cx).into_any_element());
+        }
         if let Some(unzip_button) = unzip_button {
-            right_buttons.push(unzip_button.into_any_element());
+            right_buttons.push(unzip_button.with_size(button_size).into_any_element());
         }
         if let Some(update_button) = update_button {
-            right_buttons.push(update_button.into_any_element());
+            right_buttons.push(update_button.with_size(button_size).into_any_element());
         }
-        right_buttons.push(delete_button.into_any_element());
-        item_content = item_content.child(h_flex().absolute().right_4().gap_2().children(right_buttons));
+        right_buttons.push(delete_button.with_size(button_size).into_any_element());
 
-        ListItem::new(("item", element_id)).p_1().child(item_content).on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-            cx.stop_propagation();
-            if click.click_count() >= 2 && !click.modifiers().shift && !click.modifiers().secondary() {
-                if let Some((page, breadcrumbs)) = open_project_page(&content_source, project_title.clone(), id, &data, cx) {
-                    crate::root::switch_page(page, &breadcrumbs, window, cx);
+        let item_content = if compact {
+            // The filename carries the version, so it's all of the item a compact row shows
+            let filename = SharedString::from(display_filename(&summary.filename).to_string());
+
+            h_flex()
+                .id(("row", element_id))
+                .w_full()
+                .gap_1()
+                .child(controls)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .pl_1()
+                        .truncate()
+                        .when(!summary.enabled, |this| this.line_through())
+                        .child(filename),
+                )
+                .child(h_flex().flex_none().gap_1().pr_3().children(right_buttons))
+        } else {
+            let icon = display.show_icons.then(|| {
+                let icon = if let Some(png_icon) = summary.content_summary.png_icon.as_ref() {
+                    png_render_cache::render(png_icon.clone(), cx)
+                } else {
+                    png_render_cache::embedded_image("images/default_mod.png")
+                };
+                icon.size_16().min_w_16().min_h_16().grayscale(!summary.enabled)
+            });
+
+            let (desc1, desc2) = create_descriptions(
+                summary.content_summary.name.clone(),
+                summary.content_summary.version_str.clone(),
+                summary.content_summary.authors.clone(),
+                summary.content_summary.rich_description.clone(),
+                !summary.enabled,
+                summary.filename.clone(),
+                cx.theme().muted_foreground,
+            );
+
+            h_flex()
+                .id(("row", element_id))
+                .gap_1()
+                .child(controls)
+                .children(icon)
+                .when(!summary.enabled, |this| this.line_through())
+                .line_height(rems(1.2))
+                .child(desc1.pl_2())
+                .when_some(desc2, |div, desc2| div.child(desc2))
+                .child(h_flex().absolute().right_4().gap_2().children(right_buttons))
+        };
+
+        let item_content = item_content
+            .border_1()
+            .map(|content| match tint {
+                Some(color) => {
+                    let (background, border) = content_label::row_tint(color, selected, cx);
+                    content.rounded(cx.theme().radius).bg(background).border_color(border)
+                },
+                None => content.when(selected, |content| {
+                    content.border_color(cx.theme().selection).bg(cx.theme().selection.alpha(0.2))
+                }),
+            })
+            .context_menu({
+                let list = cx.entity();
+                move |mut menu, window, cx| {
+                    let delegate = list.read(cx).delegate();
+                    if let Some((source, title)) = delegate.project_page_for(element_id) {
+                        let data = delegate.data.clone();
+                        let instance = delegate.id;
+                        menu = menu
+                            .item(
+                                PopupMenuItem::new(t::instance::content::open_page())
+                                    .icon(PandoraIcon::ExternalLink)
+                                    .on_click(move |_, window, cx| {
+                                        defer_open_project_page(
+                                            source.clone(),
+                                            title.clone(),
+                                            instance,
+                                            data.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                            )
+                            .separator();
+                    }
+                    // Linking a file added by hand to its project, for its icon and updates
+                    if let Some((hashes, name)) = delegate.set_project_targets(element_id) {
+                        let backend_handle = delegate.backend_handle.clone();
+                        let instance = delegate.id;
+                        let content_folder = delegate.content_folder;
+                        menu = menu
+                            .item(
+                                PopupMenuItem::new(t::instance::content::set_project())
+                                    .icon(PandoraIcon::Link)
+                                    .on_click(move |_, window, cx| {
+                                        crate::modals::drop_install::open_set_project(
+                                            instance,
+                                            content_folder,
+                                            hashes.clone(),
+                                            name.clone(),
+                                            backend_handle.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                            )
+                            .separator();
+                    }
+                    if let Some((datapacks, worlds)) = delegate.datapacks_for_world_menu(element_id, cx) {
+                        let backend_handle = delegate.backend_handle.clone();
+                        let instance = delegate.id;
+                        menu = menu
+                            .submenu_with_icon(
+                                Some(PandoraIcon::Globe.into()),
+                                t::instance::content::datapacks::add_to_world(),
+                                window,
+                                cx,
+                                move |mut menu, _, _| {
+                                    if worlds.is_empty() {
+                                        return menu.item(
+                                            PopupMenuItem::new(t::instance::content::datapacks::no_worlds())
+                                                .disabled(true),
+                                        );
+                                    }
+                                    for world in worlds.iter() {
+                                        let datapacks = datapacks.clone();
+                                        let world_path = world.level_path.clone();
+                                        let backend_handle = backend_handle.clone();
+                                        menu = menu.item(PopupMenuItem::new(SharedString::new(world.title.clone())).on_click(
+                                            move |_, _, _| {
+                                                for datapack in &datapacks {
+                                                    backend_handle.send(MessageToBackend::AddDatapackToWorld {
+                                                        id: instance,
+                                                        datapack: datapack.clone(),
+                                                        world: world_path.clone(),
+                                                    });
+                                                }
+                                            },
+                                        ));
+                                    }
+                                    menu
+                                },
+                            )
+                            .separator();
+                    }
+                    match list.read(cx).delegate().label_menu_for(element_id) {
+                        Some(label_menu) => Rc::new(label_menu).build(menu, window, cx),
+                        None => menu,
+                    }
+                }
+            });
+
+        ListItem::new(("item", element_id))
+            .map(|item| if compact { item.px_1().py_0p5() } else { item.p_1() })
+            .child(item_content)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    // Right-clicking outside the selection labels that row alone, so it becomes the
+                    // selection to show what the menu will act on
+                    let delegate = this.delegate_mut();
+                    if !delegate.is_selected(element_id) {
+                        delegate.confirming_delete.lock().clear();
+                        delegate.selected_range.clear();
+                        delegate.selected.clear();
+                        delegate.selected.insert(element_id);
+                        delegate.last_clicked_non_range = Some(element_id);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                // Double-clicking a row opens its project's page, the way Prism opens a mod's
+                if click.standard_click() && click.click_count() == 2 && !click.modifiers().modified() {
+                    this.delegate().open_project_page(element_id, window, cx);
                     return;
                 }
-            }
-            if click.standard_click() {
-                let delegate = this.delegate_mut();
-                delegate.confirming_delete.lock().clear();
-                if click.modifiers().shift && let Some(from) = delegate.last_clicked_non_range {
-                    delegate.selected_range.clear();
+                if click.standard_click() {
+                    let delegate = this.delegate_mut();
+                    delegate.confirming_delete.lock().clear();
+                    if click.modifiers().shift
+                        && let Some(from) = delegate.last_clicked_non_range
+                    {
+                        delegate.selected_range.clear();
 
-                    if let Some(searched) = &delegate.searched {
-                        let from_index = searched.iter().position(|element| match element {
-                            SummaryOrChild::Summary(summary) => summary.filename_hash == from,
-                            SummaryOrChild::Child(_) => false,
-                        });
+                        if let Some(searched) = &delegate.searched {
+                            let from_index = searched.iter().position(|element| match element {
+                                SummaryOrChild::Summary(summary) => summary.filename_hash == from,
+                                SummaryOrChild::Child(_) => false,
+                            });
 
-                        let Some(from_index) = from_index else {
-                            return;
-                        };
+                            let Some(from_index) = from_index else {
+                                return;
+                            };
 
-                        let to_index = searched.iter().position(|element| match element {
-                            SummaryOrChild::Summary(summary) => summary.filename_hash == element_id,
-                            SummaryOrChild::Child(_) => false,
-                        });
+                            let to_index = searched.iter().position(|element| match element {
+                                SummaryOrChild::Summary(summary) => summary.filename_hash == element_id,
+                                SummaryOrChild::Child(_) => false,
+                            });
 
-                        let Some(to_index) = to_index else {
-                            return;
-                        };
+                            let Some(to_index) = to_index else {
+                                return;
+                            };
 
-                        let min_index = from_index.min(to_index);
-                        let max_index = from_index.max(to_index);
+                            let min_index = from_index.min(to_index);
+                            let max_index = from_index.max(to_index);
 
-                        for add in searched[min_index..=max_index].iter() {
-                            match add {
-                                SummaryOrChild::Summary(summary) => {
-                                    delegate.selected_range.insert(summary.filename_hash);
-                                },
-                                SummaryOrChild::Child(_) => {},
+                            for add in searched[min_index..=max_index].iter() {
+                                match add {
+                                    SummaryOrChild::Summary(summary) => {
+                                        delegate.selected_range.insert(summary.filename_hash);
+                                    },
+                                    SummaryOrChild::Child(_) => {},
+                                }
+                            }
+                        } else {
+                            let from_index = delegate.content.iter().position(|element| element.filename_hash == from);
+
+                            let Some(from_index) = from_index else {
+                                return;
+                            };
+
+                            let to_index =
+                                delegate.content.iter().position(|element| element.filename_hash == element_id);
+
+                            let Some(to_index) = to_index else {
+                                return;
+                            };
+
+                            let min_index = from_index.min(to_index);
+                            let max_index = from_index.max(to_index);
+
+                            for add in delegate.content[min_index..=max_index].iter() {
+                                delegate.selected_range.insert(add.filename_hash);
                             }
                         }
-                    } else {
-                        let from_index = delegate.content.iter().position(|element| element.filename_hash == from);
+                    } else if click.modifiers().secondary() || click.modifiers().shift {
+                        // Cmd+Click (macos), Ctrl+Click (win/linux)
 
-                        let Some(from_index) = from_index else {
-                            return;
-                        };
+                        delegate.selected.extend(&delegate.selected_range);
+                        delegate.selected_range.clear();
 
-                        let to_index = delegate.content.iter().position(|element| element.filename_hash == element_id);
-
-                        let Some(to_index) = to_index else {
-                            return;
-                        };
-
-                        let min_index = from_index.min(to_index);
-                        let max_index = from_index.max(to_index);
-
-                        for add in delegate.content[min_index..=max_index].iter() {
-                            delegate.selected_range.insert(add.filename_hash);
+                        if delegate.selected.contains(&element_id) {
+                            delegate.selected.remove(&element_id);
+                        } else {
+                            delegate.selected.insert(element_id);
                         }
-                    }
-                } else if click.modifiers().secondary() || click.modifiers().shift {
-                    // Cmd+Click (macos), Ctrl+Click (win/linux)
 
-                    delegate.selected.extend(&delegate.selected_range);
-                    delegate.selected_range.clear();
-
-                    if delegate.selected.contains(&element_id) {
-                        delegate.selected.remove(&element_id);
+                        delegate.last_clicked_non_range = Some(element_id);
                     } else {
+                        delegate.selected_range.clear();
+                        delegate.selected.clear();
                         delegate.selected.insert(element_id);
+                        delegate.last_clicked_non_range = Some(element_id);
                     }
-
-                    delegate.last_clicked_non_range = Some(element_id);
-                } else {
-                    delegate.selected_range.clear();
-                    delegate.selected.clear();
-                    delegate.selected.insert(element_id);
-                    delegate.last_clicked_non_range = Some(element_id);
                 }
-            }
-
-        }))
+            }))
     }
 
-    fn render_child_entry(&self, child: &ContentEntryChild, cx: &mut App) -> ListItem {
+    fn render_child_entry(&self, child: &ContentEntryChild, cx: &mut Context<ListState<Self>>) -> ListItem {
+        let display = self.display(cx);
+        let compact = display.is_compact();
+        let button_size = if compact { Size::Small } else { Size::Medium };
         let summary = &child.summary;
-        let icon = if let Some(png_icon) = summary.png_icon.as_ref() {
-            png_render_cache::render(png_icon.clone(), cx)
-        } else {
-            gpui::img(ImageSource::Resource(Resource::Embedded("images/default_mod.png".into())))
-        };
 
         let mut hasher = DefaultHasher::new();
         child.parent_filename_hash.hash(&mut hasher);
@@ -549,79 +898,314 @@ impl ContentListDelegate {
         let element_id = hasher.finish();
 
         let enabled = child.enabled;
-        let visually_enabled = enabled && child.parent_enabled && !child.disabled_third_party_downloads;
+        // A blocked third-party download only matters while the file is actually missing. Once it's
+        // present in the library (e.g. recovered from Modrinth), it's a normal, toggleable mod.
+        let blocked = child.disabled_third_party_downloads && child.is_missing;
+        let visually_enabled = enabled && child.parent_enabled && !blocked;
 
-        let (desc1, desc2) = create_descriptions(summary.name.clone(),
-            summary.version_str.clone(), summary.authors.clone(), summary.rich_description.clone(),
-            !visually_enabled, child.path.clone(), cx.theme().muted_foreground);
-
-        let mut item_content = h_flex()
-            .gap_1()
-            .pl_4()
-            .child(
-                Switch::new(("toggle", element_id))
-                    .checked(enabled && !child.disabled_third_party_downloads)
-                    .when_else(child.is_missing || child.disabled_third_party_downloads, |this| {
-                        this.disabled(true)
-                    }, |this| {
-                        this.on_click({
-                            let id = self.id;
-                            let content_id = child.parent;
-                            let child_id = child.summary.id.clone();
-                            let child_name = child.summary.name.clone();
-                            let path = child.path.clone();
-                            let disabled_default = child.disabled_default;
-                            let backend_handle = self.backend_handle.clone();
-                            move |checked, window, cx| {
-                                cx.stop_propagation();
-                                window.prevent_default();
-
-                                backend_handle.send(MessageToBackend::SetContentChildEnabled {
-                                    id,
-                                    content_id,
-                                    child_id: child_id.clone(),
-                                    child_name: child_name.clone(),
-                                    child_filename: path.clone(),
-                                    disabled_default,
-                                    enabled: *checked,
-                                });
-                            }
-                        })
-                    })
-                    .px_2()
+        let (tint, category_color) = {
+            let categories = &InterfaceConfig::get(cx).content_categories;
+            (
+                content_label::resolve_color(&child.label, categories),
+                content_label::category_color(child.label.category.as_deref(), categories),
             )
-            .child(icon.size_16().min_w_16().min_h_16().grayscale(!visually_enabled))
-            .line_height(rems(1.2))
-            .child(desc1.pl_2().when(!visually_enabled, |this| this.line_through()))
-            .when_some(desc2, |div, desc2| div.child(desc2.when(!visually_enabled, |this| this.line_through())));
+        };
 
-        if child.disabled_third_party_downloads {
-            item_content = item_content.child(ErrorAlert::new(t::instance::content::blocked().into(), t::instance::content::install::no_third_party_downloads().into()).w(Length::Auto));
-        } else if child.is_missing {
-            item_content = item_content.child(Button::new("download").label(t::instance::content::download()).success().on_click({
-                let backend_handle = self.backend_handle.clone();
-                let id = self.id;
-                let content_id = child.parent;
-                move |_, window, cx| {
-                    let modal_action = ModalAction::default();
+        let toggle_control = Switch::new(("toggle", element_id))
+            .checked(enabled && !blocked)
+            .when(compact, |this| this.small())
+            .when_else(
+                child.is_missing,
+                |this| this.disabled(true),
+                |this| {
+                    this.on_click({
+                        let id = self.id;
+                        let content_id = child.parent;
+                        let child_id = child.summary.id.clone();
+                        let child_name = child.summary.name.clone();
+                        let path = child.path.clone();
+                        let disabled_default = child.disabled_default;
+                        let backend_handle = self.backend_handle.clone();
+                        move |checked, window, cx| {
+                            cx.stop_propagation();
+                            window.prevent_default();
 
-                    backend_handle.send(MessageToBackend::DownloadContentChildren {
-                        id,
-                        content_id,
-                        modal_action: modal_action.clone()
-                    });
+                            backend_handle.send(MessageToBackend::SetContentChildEnabled {
+                                id,
+                                content_id,
+                                child_id: child_id.clone(),
+                                child_name: child_name.clone(),
+                                child_filename: path.clone(),
+                                disabled_default,
+                                enabled: *checked,
+                            });
+                        }
+                    })
+                },
+            )
+            .px_2();
 
-                    crate::modals::generic::show_modal(window, cx, t::instance::content::downloading_children().into(),
-                        t::instance::content::error_downloading_children().into(), modal_action);
-                }
-            }));
+        let mut item_content = h_flex().id(("row", element_id)).gap_1().pl_4().child(toggle_control);
+
+        if compact {
+            item_content = item_content.w_full().child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl_1()
+                    .truncate()
+                    .when(!visually_enabled, |this| this.line_through())
+                    .child(SharedString::from(child.path.clone())),
+            );
+        } else {
+            let icon = display.show_icons.then(|| {
+                let icon = if let Some(png_icon) = summary.png_icon.as_ref() {
+                    png_render_cache::render(png_icon.clone(), cx)
+                } else {
+                    png_render_cache::embedded_image("images/default_mod.png")
+                };
+                icon.size_16().min_w_16().min_h_16().grayscale(!visually_enabled)
+            });
+
+            let (desc1, desc2) = create_descriptions(
+                summary.name.clone(),
+                summary.version_str.clone(),
+                summary.authors.clone(),
+                summary.rich_description.clone(),
+                !visually_enabled,
+                child.path.clone(),
+                cx.theme().muted_foreground,
+            );
+
+            item_content = item_content
+                .children(icon)
+                .line_height(rems(1.2))
+                .child(desc1.pl_2().when(!visually_enabled, |this| this.line_through()))
+                .when_some(desc2, |div, desc2| div.child(desc2.when(!visually_enabled, |this| this.line_through())));
         }
 
-        ListItem::new(("item", element_id)).p_1().child(item_content)
+        let category_chip = child
+            .label
+            .category
+            .as_deref()
+            .map(|category| content_label::category_chip(category, category_color, cx));
+
+        if child.disabled_third_party_downloads {
+            let download_button = Button::new("download")
+                .label(t::instance::content::download())
+                .success()
+                .with_size(button_size)
+                .on_click({
+                    let backend_handle = self.backend_handle.clone();
+                    let id = self.id;
+                    let content_id = child.parent;
+                    move |_, window, cx| {
+                        let modal_action = ModalAction::default();
+
+                        backend_handle.send(MessageToBackend::DownloadContentChildren {
+                            id,
+                            content_id,
+                            modal_action: modal_action.clone(),
+                        });
+
+                        crate::modals::generic::show_modal(
+                            window,
+                            cx,
+                            t::instance::content::downloading_children().into(),
+                            t::instance::content::error_downloading_children().into(),
+                            modal_action,
+                        );
+                    }
+                });
+
+            if compact {
+                // The alert is taller than a compact row, so its text moves to a warning button's tooltip
+                let blocked_message = format!(
+                    "{}: {}",
+                    t::instance::content::blocked(),
+                    t::instance::content::install::no_third_party_downloads()
+                );
+                item_content = item_content.child(
+                    h_flex()
+                        .flex_none()
+                        .gap_1()
+                        .pr_3()
+                        .children(category_chip)
+                        .child(
+                            Button::new(("blocked", element_id))
+                                .warning()
+                                .icon(PandoraIcon::TriangleAlert)
+                                .with_size(button_size)
+                                .tooltip(blocked_message),
+                        )
+                        .child(download_button),
+                );
+            } else {
+                item_content = item_content
+                    .children(category_chip)
+                    .child(
+                        ErrorAlert::new(
+                            t::instance::content::blocked().into(),
+                            t::instance::content::install::no_third_party_downloads().into(),
+                        )
+                        .w(Length::Auto),
+                    )
+                    .child(download_button);
+            }
+        } else {
+            let id = self.id;
+            let content_id = child.parent;
+            let child_id = child.summary.id.clone();
+            let child_name = child.summary.name.clone();
+            let child_filename = child.path.clone();
+            let disabled_default = child.disabled_default;
+
+            let delete_button = if self.confirming_delete_children.lock().contains(&element_id) {
+                let backend_handle = self.backend_handle.clone();
+                Button::new(("delete-child", element_id))
+                    .danger()
+                    .icon(PandoraIcon::Check)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.delegate().confirming_delete_children.lock().clear();
+                        backend_handle.send(MessageToBackend::SetContentChildEnabled {
+                            id,
+                            content_id,
+                            child_id: child_id.clone(),
+                            child_name: child_name.clone(),
+                            child_filename: child_filename.clone(),
+                            disabled_default,
+                            enabled: false,
+                        });
+                    }))
+            } else {
+                let confirming_delete_children = self.confirming_delete_children.clone();
+                let backend_handle = self.backend_handle.clone();
+                Button::new(("delete-child", element_id))
+                    .danger()
+                    .icon(PandoraIcon::Trash2)
+                    .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+
+                        if InterfaceConfig::get(cx).quick_delete_mods && click.modifiers().shift {
+                            backend_handle.send(MessageToBackend::SetContentChildEnabled {
+                                id,
+                                content_id,
+                                child_id: child_id.clone(),
+                                child_name: child_name.clone(),
+                                child_filename: child_filename.clone(),
+                                disabled_default,
+                                enabled: false,
+                            });
+                            return;
+                        }
+
+                        let mut guard = confirming_delete_children.lock();
+                        guard.clear();
+                        guard.insert(element_id);
+                        this.delegate().confirming_delete.lock().clear();
+                    }))
+            }
+            .with_size(button_size);
+
+            if compact {
+                item_content = item_content
+                    .child(h_flex().flex_none().gap_1().pr_3().children(category_chip).child(delete_button));
+            } else {
+                item_content = item_content
+                    .child(h_flex().absolute().right_4().gap_2().children(category_chip).child(delete_button));
+            }
+        }
+
+        let label_menu = Rc::new(LabelMenu {
+            target: LabelTarget::Child {
+                instance: self.id,
+                content_id: child.parent,
+                child_keys: child.label_keys.clone(),
+            },
+            labels: vec![child.label.clone()],
+            preview_name: SharedString::from(child.path.clone()),
+            backend_handle: self.backend_handle.clone(),
+        });
+
+        let item_content = item_content
+            .when_some(tint, |content, color| {
+                let (background, border) = content_label::row_tint(color, false, cx);
+                content.border_1().rounded(cx.theme().radius).bg(background).border_color(border)
+            })
+            .context_menu(move |menu, window, cx| label_menu.build(menu, window, cx));
+
+        ListItem::new(("item", element_id))
+            .map(|item| if compact { item.px_1().py_0p5() } else { item.p_1() })
+            .child(item_content)
     }
 
-    pub fn set_content(&mut self, new_content: &[InstanceContentSummary]) {
+    pub fn global_labels_changed(&self, cx: &App) -> bool {
+        self.global_labels != InterfaceConfig::get(cx).global_content_labels
+    }
+
+    /// Highlights any top-level rows matching `filenames` and returns the visual row index of the
+    /// first match in the current list so the caller can scroll it into view.
+    pub fn reveal_filenames(&mut self, filenames: &[Arc<str>]) -> Option<usize> {
+        let matches = |summary: &InstanceContentSummary| {
+            let stripped = summary.filename.strip_suffix(".disabled").unwrap_or(&summary.filename);
+            filenames.iter().any(|target| {
+                let target_stripped = target.strip_suffix(".disabled").unwrap_or(target);
+                &*summary.filename == &**target || stripped == target_stripped
+            })
+        };
+
+        let mut first_row = None;
+        let mut matched_hashes = Vec::new();
+        if let Some(searched) = &self.searched {
+            for (row, entry) in searched.iter().enumerate() {
+                let SummaryOrChild::Summary(summary) = entry else {
+                    continue;
+                };
+                if matches(summary) {
+                    if first_row.is_none() {
+                        first_row = Some(row);
+                    }
+                    matched_hashes.push(summary.filename_hash);
+                }
+            }
+        } else {
+            let expanded = self.expanded.load(Ordering::Relaxed);
+            let child_offset = if expanded > 0 { self.children[expanded - 1].len() } else { 0 };
+            for (index, summary) in self.content.iter().enumerate() {
+                if matches(summary) {
+                    if first_row.is_none() {
+                        let row = if expanded > 0 && index >= expanded {
+                            index + child_offset
+                        } else {
+                            index
+                        };
+                        first_row = Some(row);
+                    }
+                    matched_hashes.push(summary.filename_hash);
+                }
+            }
+        }
+
+        let first_row = first_row?;
+        self.confirming_delete.lock().clear();
+        self.selected_range.clear();
+        self.selected.clear();
+        self.last_clicked_non_range = matched_hashes.first().copied();
+        self.selected.extend(matched_hashes);
+        Some(first_row)
+    }
+
+    pub fn set_content(&mut self, new_content: &[InstanceContentSummary], cx: &App) {
         let last_mods_len = self.content.len();
+        self.global_labels = InterfaceConfig::get(cx).global_content_labels.clone();
+        let resolve = |label: ContentLabel, keys: &[Arc<str>]| {
+            label.resolve(
+                &find_global_label(&self.global_labels, keys)
+                    .map(|rule| rule.label.clone())
+                    .unwrap_or_default(),
+            )
+        };
 
         struct Item {
             modification: InstanceContentSummary,
@@ -636,26 +1220,50 @@ impl ContentListDelegate {
             let extra = &modification.content_summary.extra;
             let files = if let ContentType::ModrinthModpack { files, .. } = extra {
                 Some(files)
-            } else if let ContentType::CurseforgeModpack { unknown_files, files, .. } = &extra {
-                for unknown_file in unknown_files.iter() {
-                    let filename: Arc<str> = t::instance::content::file_id(unknown_file.file_id).into();
+            } else if let ContentType::CurseforgeModpack {
+                unknown_files, files, ..
+            } = &extra
+            {
+                // Not-yet-downloaded files have an unknown destination folder, so only surface
+                // them under the Mods tab (where the modpack bundle itself lives).
+                if self.content_folder == ContentFolder::Mods {
+                    for unknown_file in unknown_files.iter() {
+                        let filename: Arc<str> = t::instance::content::file_id(unknown_file.file_id).into();
 
-                    let lowercase_filename: Arc<str> = filename.to_ascii_lowercase().into();
-                    let lowercase_search_keys = Arc::new([lowercase_filename]);
+                        let lowercase_filename: Arc<str> = filename.to_ascii_lowercase().into();
+                        let lowercase_search_keys = Arc::new([lowercase_filename]);
 
-                    inner_children.push(ContentEntryChild {
-                        summary: UNKNOWN_CONTENT_SUMMARY.clone(),
-                        parent_filename_hash: modification.filename_hash,
-                        parent: modification.id,
-                        lowercase_search_keys,
-                        path: filename,
-                        filesize: 0,
-                        disabled_default: false,
-                        enabled: true,
-                        parent_enabled: modification.enabled,
-                        disabled_third_party_downloads: false,
-                        is_missing: true,
-                    });
+                        // Keyed by the file id rather than the shown name, which is translated
+                        let label_keys: Arc<[Arc<str>]> =
+                            child_label_keys(None, None, &format!("curseforge/{}", unknown_file.file_id)).into();
+                        let label =
+                            find_child_label(&modification.child_labels, &label_keys).cloned().unwrap_or_default();
+                        let keys = global_content_keys(
+                            self.content_folder,
+                            &ContentSource::CurseforgeProject {
+                                project_id: unknown_file.project_id,
+                            },
+                            None,
+                            &filename,
+                        );
+                        let label = resolve(label, &keys);
+
+                        inner_children.push(ContentEntryChild {
+                            summary: UNKNOWN_CONTENT_SUMMARY.clone(),
+                            parent_filename_hash: modification.filename_hash,
+                            parent: modification.id,
+                            lowercase_search_keys,
+                            path: filename,
+                            filesize: 0,
+                            disabled_default: false,
+                            enabled: true,
+                            parent_enabled: modification.enabled,
+                            disabled_third_party_downloads: false,
+                            is_missing: true,
+                            label,
+                            label_keys,
+                        });
+                    }
                 }
 
                 Some(files)
@@ -665,8 +1273,24 @@ impl ContentListDelegate {
 
             if let Some(files) = files {
                 for file in files.iter() {
-                    if let Some(path) = file.path() && !path.starts_with("mods") && !path.starts_with("resourcepacks") {
+                    if modification.disabled_children.deleted_filenames.contains(file.path.as_str()) {
                         continue;
+                    }
+
+                    // Only show a modpack's children under the tab matching their destination
+                    // folder (mods → Mods, resourcepacks → Resourcepacks, shaderpacks → Shaders).
+                    match file.path() {
+                        Some(path) => {
+                            if !path.starts_with(self.content_folder.folder_name()) {
+                                continue;
+                            }
+                        },
+                        None => {
+                            // Destination unknown (not downloaded yet) — only under Mods.
+                            if self.content_folder != ContentFolder::Mods {
+                                continue;
+                            }
+                        },
                     }
 
                     let summary = file.summary.clone();
@@ -679,14 +1303,30 @@ impl ContentListDelegate {
                         name = content_summary.name.as_ref().map(|s| &**s);
                     }
 
-                    let enabled = modification.disabled_children.is_enabled(file.default_disabled, id, name, file.path.as_str());
+                    let enabled =
+                        modification
+                            .disabled_children
+                            .is_enabled(file.default_disabled, id, name, file.path.as_str());
+
+                    let label_keys: Arc<[Arc<str>]> = child_label_keys(id, name, file.path.as_str()).into();
+                    let label = find_child_label(&modification.child_labels, &label_keys).cloned().unwrap_or_default();
+                    let keys = global_content_keys(
+                        self.content_folder,
+                        &modpack_file_source(&modification.content_summary, file),
+                        summary.as_deref(),
+                        file.path.as_str(),
+                    );
+                    let label = resolve(label, &keys);
 
                     let is_missing = summary.is_none();
                     let summary = summary.unwrap_or(UNKNOWN_CONTENT_SUMMARY.clone());
 
                     let lowercase_filename: Arc<str> = file.path.as_str().to_ascii_lowercase().into();
 
-                    let lowercase_search_keys = summary.id.clone().into_iter()
+                    let lowercase_search_keys = summary
+                        .id
+                        .clone()
+                        .into_iter()
                         .chain(summary.name.clone().into_iter())
                         .chain(std::iter::once(lowercase_filename))
                         .collect();
@@ -709,12 +1349,31 @@ impl ContentListDelegate {
                         parent_enabled: modification.enabled,
                         disabled_third_party_downloads: file.disabled_third_party_downloads,
                         is_missing,
+                        label,
+                        label_keys,
                     });
                 }
             }
 
+            // In a non-Mods tab, a modpack bundle (which lives in the mods folder) is only shown
+            // when it actually contributes files to this folder; otherwise it's just clutter.
+            if self.content_folder != ContentFolder::Mods
+                && modification.content_summary.extra.is_modpack()
+                && inner_children.is_empty()
+            {
+                continue;
+            }
+
+            let mut modification = modification.clone();
+            let keys = global_content_keys(
+                self.content_folder,
+                &modification.content_source,
+                Some(&modification.content_summary),
+                &modification.filename,
+            );
+            modification.label = resolve(modification.label, &keys);
             items.push(Item {
-                modification: modification.clone(),
+                modification,
                 children: inner_children,
             });
         }
@@ -789,9 +1448,11 @@ impl ContentListDelegate {
 
         self.loading = false;
         self.content = mods.clone();
+        self.has_expandable_rows = children.iter().any(|children| !children.is_empty());
         self.children = children;
         self.searched = None;
         self.confirming_delete.lock().clear();
+        self.confirming_delete_children.lock().clear();
         if last_mods_len != self.content.len() {
             self.expanded.store(0, Ordering::Release);
         }
@@ -818,13 +1479,15 @@ impl ContentListDelegate {
         for (m, children) in self.content.iter().zip(self.children.iter()) {
             let mut parent_added = false;
 
-            if m.lowercase_search_keys.iter().any(|f| f.contains(&query)) {
+            if m.lowercase_search_keys.iter().any(|f| f.contains(&query)) || category_matches(&m.label, &query) {
                 parent_added = true;
                 searched.push(SummaryOrChild::Summary(m.clone()));
             }
 
             for child in children {
-                if child.lowercase_search_keys.iter().any(|f| f.contains(&query)) {
+                if child.lowercase_search_keys.iter().any(|f| f.contains(&query))
+                    || category_matches(&child.label, &query)
+                {
                     if !parent_added {
                         parent_added = true;
                         searched.push(SummaryOrChild::Summary(m.clone()));
@@ -847,6 +1510,7 @@ impl ContentListDelegate {
         self.selected_range.clear();
         self.last_clicked_non_range = None;
         self.confirming_delete.lock().clear();
+        self.confirming_delete_children.lock().clear();
     }
 
     pub fn select_all(&mut self) {
@@ -886,11 +1550,7 @@ impl ListDelegate for ContentListDelegate {
         self.loading
     }
 
-    fn render_loading(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<ListState<Self>>,
-    ) -> impl IntoElement {
+    fn render_loading(&mut self, _window: &mut Window, cx: &mut Context<ListState<Self>>) -> impl IntoElement {
         v_flex()
             .w_full()
             .h_1_2()
@@ -899,7 +1559,12 @@ impl ListDelegate for ContentListDelegate {
             .child(Spinner::new().color(cx.theme().muted_foreground).with_size(px(36.0)))
     }
 
-    fn render_item(&mut self, ix: IndexPath, _window: &mut Window, cx: &mut Context<ListState<Self>>) -> Option<Self::Item> {
+    fn render_item(
+        &mut self,
+        ix: IndexPath,
+        _window: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> Option<Self::Item> {
         let mut index = ix.row;
 
         if let Some(searched) = &self.searched {
@@ -918,7 +1583,7 @@ impl ListDelegate for ContentListDelegate {
         let expanded = self.expanded.load(Ordering::Relaxed);
 
         if expanded > 0 && index >= expanded {
-            if let Some(child) = self.children[expanded - 1].get(index-expanded) {
+            if let Some(child) = self.children[expanded - 1].get(index - expanded) {
                 return Some(self.render_child_entry(child, cx));
             }
             index -= self.children[expanded - 1].len();
@@ -930,10 +1595,9 @@ impl ListDelegate for ContentListDelegate {
         let expand_index = if self.children[index].is_empty() {
             None
         } else {
-            Some(index+1)
+            Some(index + 1)
         };
         Some(self.render_summary(summary, selected, expand_index, cx))
-
     }
 
     fn set_selected_index(&mut self, _ix: Option<IndexPath>, _window: &mut Window, _cx: &mut Context<ListState<Self>>) {
@@ -945,7 +1609,41 @@ impl ListDelegate for ContentListDelegate {
     }
 }
 
-fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<str>, rich_description: Option<Arc<FlatTextComponent>>, grayscale: bool, filename: Arc<str>, secondary: Hsla) -> (Div, Option<Div>) {
+/// The filename without the `.disabled` a disabled item's file has; the toggle already says that.
+/// Deferred, since switching page replaces the page the list is part of.
+fn defer_open_project_page(
+    source: ContentSource,
+    title: SharedString,
+    instance: InstanceID,
+    data: DataEntities,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.defer(cx, move |window, cx| {
+        crate::pages::open_project_page(&source, title, Some(instance), &data, window, cx);
+    });
+}
+
+fn display_filename(filename: &str) -> &str {
+    filename.strip_suffix(".disabled").unwrap_or(filename)
+}
+
+/// Whether the search matches the item's category, by its id or the name it's shown as.
+fn category_matches(label: &ContentLabel, query: &str) -> bool {
+    label.category.as_deref().is_some_and(|category| {
+        category.to_lowercase().contains(query) || content_label::category_name(category).to_lowercase().contains(query)
+    })
+}
+
+fn create_descriptions(
+    name: Option<Arc<str>>,
+    version: Arc<str>,
+    authors: Arc<str>,
+    rich_description: Option<Arc<FlatTextComponent>>,
+    grayscale: bool,
+    filename: Arc<str>,
+    secondary: Hsla,
+) -> (Div, Option<Div>) {
     if name.is_none() && authors.is_empty() {
         if let Some(rich_description) = rich_description {
             let styled_text = super::create_styled_text(&*rich_description, grayscale);
@@ -977,9 +1675,7 @@ fn create_descriptions(name: Option<Arc<str>>, version: Arc<str>, authors: Arc<s
         .child(SharedString::from(name.clone().unwrap_or(filename.clone())))
         .child(div().text_color(secondary).child(SharedString::from(version)));
 
-    let mut description2 = v_flex()
-        .text_color(secondary)
-        .child(SharedString::from(authors));
+    let mut description2 = v_flex().text_color(secondary).child(SharedString::from(authors));
 
     if name.is_some() {
         description2 = description2.child(SharedString::from(filename));

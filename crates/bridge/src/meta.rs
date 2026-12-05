@@ -18,6 +18,8 @@ pub enum MetadataRequest {
     CurseforgeChangelog(CurseforgeChangelogRequest),
     CurseforgeProject(CurseforgeProjectRequest),
     CurseforgeDescription(CurseforgeDescriptionRequest),
+    ModrinthDisclosures(schema::modrinth::ModrinthDisclosuresRequest),
+    CurseforgeMod(schema::curseforge::CurseforgeModRequest),
 }
 
 #[derive(Debug)]
@@ -36,4 +38,6 @@ pub enum MetadataResult {
     CurseforgeChangelogResult(Arc<CurseforgeChangelogResult>),
     CurseforgeProject(Arc<CurseforgeProject>),
     CurseforgeDescription(Arc<CurseforgeDescriptionResult>),
+    ModrinthDisclosuresResult(Arc<schema::modrinth::ModrinthDisclosuresResult>),
+    CurseforgeModResult(Arc<schema::curseforge::CurseforgeModResult>),
 }

@@ -25,6 +25,7 @@ pub struct ModrinthIndexJson {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<Arc<str>>,
     pub files: Arc<[ModrinthModpackFileDownload]>,
+    #[serde(default, deserialize_with = "crate::try_deserialize")]
     pub dependencies: IndexMap<Arc<str>, Arc<str>>,
 
     // Unofficial

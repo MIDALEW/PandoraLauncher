@@ -1,36 +1,72 @@
 use std::{
-    collections::HashMap, ffi::OsStr, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant, SystemTime}
+    collections::HashMap,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant, SystemTime},
 };
 
 use auth::{
     authenticator::{Authenticator, MsaAuthorizationError, XboxAuthenticateError},
-    credentials::{AccountCredentials, AUTH_STAGE_COUNT},
+    credentials::{AUTH_STAGE_COUNT, AccountCredentials},
     models::MinecraftAccessToken,
     secret::{PlatformSecretStorage, SecretStorageError},
     serve_redirect::{self, ProcessAuthorizationError},
 };
 use bridge::{
-    handle::{BackendHandle, BackendReceiver, FrontendHandle}, install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath}, instance::{ContentFolder, ContentType, InstanceContentSummary, InstanceID, ModpackFile, ModpackFilePath, ModpackFileSource}, manual_download::ManualCurseforgeDownload, message::{EmbeddedOrRaw, MessageToFrontend}, modal_action::{ModalAction, ModalActionVisitUrl, ProgressTracker, ProgressTrackerFinishType}, quit::QuitCoordinator, safe_path::SafePath
+    handle::{BackendHandle, BackendReceiver, FrontendHandle},
+    install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath},
+    instance::{
+        ContentFolder, ContentType, InstanceContentSummary, InstanceID, ModpackFile, ModpackFilePath, ModpackFileSource,
+    },
+    manual_download::ManualCurseforgeDownload,
+    message::{EmbeddedOrRaw, MessageToFrontend},
+    modal_action::{ModalAction, ModalActionVisitUrl, ProgressTracker, ProgressTrackerFinishType},
+    quit::QuitCoordinator,
+    safe_path::SafePath,
 };
-use image::ImageFormat;
 use indexmap::IndexSet;
 use parking_lot::{Mutex, RwLock};
 use reqwest::{StatusCode, redirect::Policy};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
-use schema::{auxiliary::AuxiliaryContentMeta, backend_config::{BackendConfig, ProxyConfig, SyncTargets}, content::{ContentInstallReason, ContentSource}, curseforge::{CachedCurseforgeFileInfo, CurseforgeGetFilesRequest}, instance::InstanceConfiguration, loader::Loader, minecraft_profile::MinecraftProfileResponse};
+use schema::{
+    auxiliary::AuxiliaryContentMeta,
+    backend_config::{BackendConfig, ProxyConfig, SyncTargets},
+    content::{ContentInstallReason, ContentSource},
+    curseforge::{CachedCurseforgeFileInfo, CurseforgeGetFilesRequest},
+    instance::InstanceConfiguration,
+    loader::Loader,
+    minecraft_profile::MinecraftProfileResponse,
+};
 use strum::IntoEnumIterator;
 use tokio::sync::{OnceCell, Semaphore, mpsc::Receiver};
 use ustr::Ustr;
 use uuid::Uuid;
 
 use crate::{
-    account::{BackendAccountInfo, MinecraftLoginInfo}, curseforge_manual_download::ManualCurseforgeDownloadSession, directories::LauncherDirectories, fs::FolderChanges, id_slab::IdSlab, instance::{FrozenModsSnapshot, Instance, TemporaryModFile}, launch::Launcher, metadata::{items::{CurseforgeGetFilesMetadataItem, CurseforgeProjectItem, MinecraftVersionManifestMetadataItem}, manager::MetadataManager}, mod_metadata::ModMetadataManager, persistent::Persistent, server_list_pinger::ServerListPinger, skin_manager::SkinManager
+    account::{BackendAccountInfo, MinecraftLoginInfo},
+    curseforge_manual_download::ManualCurseforgeDownloadSession,
+    directories::LauncherDirectories,
+    id_slab::IdSlab,
+    instance::Instance,
+    launch::Launcher,
+    metadata::{
+        items::{CurseforgeGetFilesMetadataItem, CurseforgeProjectItem, MinecraftVersionManifestMetadataItem},
+        manager::MetadataManager,
+    },
+    mod_metadata::ModMetadataManager,
+    persistent::Persistent,
+    server_list_pinger::ServerListPinger,
+    skin_manager::SkinManager,
 };
 
 #[derive(Clone)]
 pub struct HttpClientProvider {
     client: Arc<RwLock<reqwest::Client>>,
-    redirecting: Arc<RwLock<reqwest::Client>>
+    redirecting: Arc<RwLock<reqwest::Client>>,
 }
 
 impl HttpClientProvider {
@@ -50,7 +86,11 @@ impl HttpClientProvider {
         *self.redirecting.write() = redirecting;
     }
 
-    pub fn build(user_agent: &str, proxy_config: &ProxyConfig, proxy_password: Option<&str>) -> (reqwest::Client, reqwest::Client) {
+    pub fn build(
+        user_agent: &str,
+        proxy_config: &ProxyConfig,
+        proxy_password: Option<&str>,
+    ) -> (reqwest::Client, reqwest::Client) {
         let proxy_url = proxy_config.to_url(proxy_password);
 
         let base = || {
@@ -86,7 +126,12 @@ impl HttpClientProvider {
                 let proxy = proxy.no_proxy(reqwest::NoProxy::from_env());
                 http_builder = http_builder.proxy(proxy.clone());
                 redirecting_builder = redirecting_builder.proxy(proxy);
-                log::info!("Proxy configured: {}://{}:{}", proxy_config.protocol.scheme(), proxy_config.host, proxy_config.port);
+                log::info!(
+                    "Proxy configured: {}://{}:{}",
+                    proxy_config.protocol.scheme(),
+                    proxy_config.host,
+                    proxy_config.port
+                );
             } else {
                 log::warn!("Failed to parse proxy URL, proceeding without proxy");
             }
@@ -107,7 +152,14 @@ impl HttpClientProvider {
     }
 }
 
-pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: FrontendHandle, self_handle: BackendHandle, recv: BackendReceiver, quit_handler: QuitCoordinator) {
+pub fn start(
+    runtime: tokio::runtime::Runtime,
+    launcher_dir: PathBuf,
+    send: FrontendHandle,
+    self_handle: BackendHandle,
+    recv: BackendReceiver,
+    quit_handler: QuitCoordinator,
+) {
     let directories = Arc::new(LauncherDirectories::new(launcher_dir));
     let secret_storage = Arc::new(OnceCell::new());
 
@@ -121,31 +173,31 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
                     Err(e) => {
                         log::warn!("Failed to read proxy password from keyring: {:?}", e);
                         None
-                    }
+                    },
                 },
                 Err(e) => {
                     log::warn!("Failed to initialize secret storage: {:?}", e);
                     None
-                }
+                },
             }
         })
     } else {
         None
     };
 
-    let http_client_provider = HttpClientProvider::create(&*schema::USER_AGENT, &proxy_config, proxy_password.as_deref());
+    let http_client_provider =
+        HttpClientProvider::create(&*schema::USER_AGENT, &proxy_config, proxy_password.as_deref());
 
-    let meta = Arc::new(MetadataManager::new(
-        http_client_provider.clone(),
-        directories.metadata_dir.clone(),
-    ));
+    let meta = Arc::new(MetadataManager::new(http_client_provider.clone(), directories.metadata_dir.clone()));
 
     let (watcher_tx, watcher_rx) = tokio::sync::mpsc::channel::<notify_debouncer_full::DebounceEventResult>(64);
     let watcher = notify_debouncer_full::new_debouncer(Duration::from_millis(100), None, move |event| {
         let _ = watcher_tx.blocking_send(event);
-    }).unwrap();
+    })
+    .unwrap();
 
-    let mod_metadata_manager = ModMetadataManager::load(directories.content_meta_dir.clone(), directories.content_library_dir.clone());
+    let mod_metadata_manager =
+        ModMetadataManager::load(directories.content_meta_dir.clone(), directories.content_library_dir.clone());
 
     let state_instances = BackendStateInstances {
         instances: IdSlab::default(),
@@ -188,9 +240,8 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
         quit_coordinator: quit_handler,
         should_quit: AtomicBool::new(false),
         content_install_semaphore: Semaphore::new(8),
+        servers: Default::default(),
         manual_curseforge_downloads: ManualCurseforgeDownloadSession::default(),
-        servers: parking_lot::Mutex::new(server_instance::manager::ServerInstanceManager::new()),
-        docker: tokio::sync::OnceCell::new(),
     };
 
     log::debug!("Doing initial backend load");
@@ -198,7 +249,6 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
     runtime.block_on(async {
         state.send.send(state.account_info.write().get().create_update_message());
         state.load_all_instances().await;
-        state.load_all_server_instances();
     });
 
     runtime.spawn(state.start(recv, watcher_rx));
@@ -210,21 +260,47 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: PathBuf, send: Fron
 pub enum WatchTarget {
     RootDir,
     InstancesDir,
-    InvalidInstanceDir,
-    InstanceDir { id: InstanceID },
-    InstanceDotMinecraftDir { id: InstanceID },
-    InstanceWorldDir { id: InstanceID },
-    InstanceSavesDir { id: InstanceID },
-    InstanceContentDir { id: InstanceID, folder: ContentFolder },
-    SkinLibraryDir,
-    ManualCurseForgeDownloadDirectory { session_id: usize },
     ServersDir,
-    ServerDir { id: bridge::server::ServerInstanceID },
+    InvalidInstanceDir,
+    InstanceDir {
+        id: InstanceID,
+    },
+    InstanceDotMinecraftDir {
+        id: InstanceID,
+    },
+    InstanceWorldDir {
+        id: InstanceID,
+    },
+    InstanceSavesDir {
+        id: InstanceID,
+    },
+    InstanceContentDir {
+        id: InstanceID,
+        folder: ContentFolder,
+    },
+    SkinLibraryDir,
+    ManualCurseForgeDownloadDirectory {
+        session_id: usize,
+    },
 }
 
 pub struct BackendStateInstances {
     pub instances: IdSlab<Instance>,
     pub instances_generation: usize,
+}
+
+impl BackendStateInstances {
+    /// Whether an instance other than `except` goes by `name`, either as its name or as its
+    /// folder's. The two differ while a rename waits for the instance to stop, and until then
+    /// the old folder is just as much in use.
+    pub fn is_name_taken(&self, name: &str, except: Option<InstanceID>, is_server: bool) -> bool {
+        self.instances.iter().any(|instance| {
+            let instance_is_server = instance.configuration.get_ref().server.is_some();
+            instance_is_server == is_server
+                && Some(instance.id) != except
+                && (instance.name == name || instance.folder_name() == Some(name))
+        })
+    }
 }
 
 pub struct BackendStateFileWatching {
@@ -255,9 +331,8 @@ pub struct BackendState {
     pub quit_coordinator: QuitCoordinator,
     pub should_quit: AtomicBool,
     pub content_install_semaphore: Semaphore,
+    pub servers: crate::ServerRegistry,
     pub manual_curseforge_downloads: ManualCurseforgeDownloadSession,
-    pub servers: parking_lot::Mutex<server_instance::manager::ServerInstanceManager>,
-    pub docker: tokio::sync::OnceCell<bollard::Docker>,
 }
 
 pub struct CachedMinecraftProfile {
@@ -272,7 +347,7 @@ impl CachedMinecraftProfile {
         Self {
             profile,
             not_before: now,
-            not_after: now + Duration::from_mins(5)
+            not_after: now + Duration::from_mins(5),
         }
     }
 
@@ -282,14 +357,23 @@ impl CachedMinecraftProfile {
 }
 
 impl BackendState {
-    pub async fn create_manual_curseforge_download_session(&self, files: Vec<ManualCurseforgeDownload>, auto_open: bool) {
-        self.manual_curseforge_downloads.start(files, self, auto_open).await;
+    pub async fn create_manual_curseforge_download_session(&self, files: Vec<ManualCurseforgeDownload>) {
+        self.manual_curseforge_downloads.start(files, self).await;
     }
 
     async fn start(self, recv: BackendReceiver, watcher_rx: Receiver<notify_debouncer_full::DebounceEventResult>) {
         log::info!("Starting backend");
 
-        tokio::task::spawn(crate::update::check_for_updates(self.http_client_provider.redirecting(), self.send.clone()));
+        tokio::task::spawn(crate::update::check_for_updates_periodically(
+            self.http_client_provider.clone(),
+            self.send.clone(),
+        ));
+
+        // AppImageLauncher integrates the AppImage again after we replace it during an update, and
+        // it does so asynchronously, so the duplicate entries it leaves behind can only be cleaned
+        // up on the next start
+        tokio::task::spawn_blocking(|| crate::update::cleanup_appimage_desktop_entries(None));
+        tokio::task::spawn_blocking(crate::update::cleanup_previous_update);
 
         // Pre-fetch version manifest
         self.meta.preload(MinecraftVersionManifestMetadataItem);
@@ -297,54 +381,103 @@ impl BackendState {
         Arc::new(self).handle(recv, watcher_rx).await;
     }
 
-    pub async fn load_all_instances(&self) {
-        log::info!("Loading all instances");
+    pub fn migrate_servers_if_needed(&self) {
+        let instances_dir = &self.directories.instances_dir;
+        let servers_dir = &self.directories.servers_dir;
+        let _ = std::fs::create_dir_all(servers_dir);
 
-        let mut paths_with_time = Vec::new();
+        let Ok(entries) = std::fs::read_dir(instances_dir) else {
+            return;
+        };
 
-        self.file_watching.write().watch_filesystem(self.directories.instances_dir.clone(), WatchTarget::InstancesDir);
-        for entry in std::fs::read_dir(&self.directories.instances_dir).unwrap() {
-            let Ok(entry) = entry else {
-                log::warn!("Error reading directory in instances folder: {:?}", entry.unwrap_err());
-                continue;
-            };
-
+        for entry in entries.flatten() {
             let path = entry.path();
-
+            if !path.is_dir() {
+                continue;
+            }
             let Some(file_name) = path.file_name() else {
                 continue;
             };
-            if file_name.as_encoded_bytes()[0] == b'.' {
+            if file_name.as_encoded_bytes().first() == Some(&b'.') {
                 continue;
             }
 
-            let mut time = SystemTime::UNIX_EPOCH;
-            if let Ok(metadata) = entry.metadata() {
-                if metadata.is_file() {
+            let info_path = path.join("info_v1.json");
+            if let Ok(content) = std::fs::read_to_string(&info_path)
+                && let Ok(config) = serde_json::from_str::<InstanceConfiguration>(&content)
+                && config.server.is_some()
+            {
+                let dest = servers_dir.join(file_name);
+                if !dest.exists() {
+                    log::info!("Migrating server from {:?} to {:?}", path, dest);
+                    if let Err(err) = std::fs::rename(&path, &dest) {
+                        log::error!("Failed to migrate server {:?}: {err}", file_name);
+                    }
+                }
+            }
+        }
+    }
+
+    pub async fn load_all_instances(&self) {
+        log::info!("Loading all instances");
+        self.migrate_servers_if_needed();
+
+        let mut paths_with_time = Vec::new();
+
+        self.file_watching
+            .write()
+            .watch_filesystem(self.directories.instances_dir.clone(), WatchTarget::InstancesDir);
+        self.file_watching
+            .write()
+            .watch_filesystem(self.directories.servers_dir.clone(), WatchTarget::ServersDir);
+
+        for dir in [&self.directories.instances_dir, &self.directories.servers_dir] {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    log::warn!("Error reading directory in instances folder: {:?}", entry.unwrap_err());
+                    continue;
+                };
+
+                let path = entry.path();
+
+                let Some(file_name) = path.file_name() else {
+                    continue;
+                };
+                if file_name.as_encoded_bytes()[0] == b'.' {
                     continue;
                 }
-                if let Ok(created) = metadata.created() {
-                    time = time.max(created);
-                }
-                if let Ok(modified) = metadata.modified() {
-                    time = time.max(modified);
-                }
-            }
 
-            // options.txt exists in every minecraft version, so we use its
-            // modified time to determine the latest instance as well
-            let mut options_txt = path.join(".minecraft");
-            options_txt.push("options.txt");
-            if let Ok(metadata) = options_txt.metadata() {
-                if let Ok(created) = metadata.created() {
-                    time = time.max(created);
+                let mut time = SystemTime::UNIX_EPOCH;
+                if let Ok(metadata) = entry.metadata() {
+                    if metadata.is_file() {
+                        continue;
+                    }
+                    if let Ok(created) = metadata.created() {
+                        time = time.max(created);
+                    }
+                    if let Ok(modified) = metadata.modified() {
+                        time = time.max(modified);
+                    }
                 }
-                if let Ok(modified) = metadata.modified() {
-                    time = time.max(modified);
-                }
-            }
 
-            paths_with_time.push((path, time));
+                // options.txt exists in every minecraft version, so we use its
+                // modified time to determine the latest instance as well
+                let mut options_txt = path.join(".minecraft");
+                options_txt.push("options.txt");
+                if let Ok(metadata) = options_txt.metadata() {
+                    if let Ok(created) = metadata.created() {
+                        time = time.max(created);
+                    }
+                    if let Ok(modified) = metadata.modified() {
+                        time = time.max(modified);
+                    }
+                }
+
+                paths_with_time.push((path, time));
+            }
         }
 
         paths_with_time.sort_by_key(|(_, time)| *time);
@@ -354,46 +487,6 @@ impl BackendState {
                 self.file_watching.write().watch_filesystem(path.into(), WatchTarget::InvalidInstanceDir);
             }
         }
-    }
-
-    pub fn load_all_server_instances(&self) {
-        log::info!("Loading all server instances");
-
-        self.file_watching.write().watch_filesystem(self.directories.servers_dir.clone(), WatchTarget::ServersDir);
-        let servers_dir = self.directories.servers_dir.clone();
-        let ids = self.servers.lock().load_all(&servers_dir);
-        for id in ids {
-            self.send_server_instance_added(id);
-        }
-    }
-
-    pub fn send_server_instance_added(&self, id: bridge::server::ServerInstanceID) {
-        let Some(instance) = self.servers.lock().get(id).map(|instance| {
-            (instance.name.clone(), instance.configuration.peek().clone(), instance.uptime_seconds(), instance.status, instance.server_path.clone())
-        }) else {
-            return;
-        };
-
-        let (name, configuration, uptime_secs, status, root_path) = instance;
-        log::info!("Loaded server instance {name}");
-        let name_for_watch = name.clone();
-        let summary = bridge::server::ServerInstanceSummary {
-            id,
-            name,
-            server_type: configuration.server.server_type,
-            minecraft_version: configuration.base.minecraft_version,
-            loader: configuration.base.loader,
-            status: status.into(),
-            uptime_secs,
-            players_online: None,
-            active_world: configuration.server.active_world.clone().into(),
-            configuration,
-            root_path,
-        };
-
-        self.send.send(bridge::message::MessageToFrontend::ServerInstanceAdded { summary });
-
-        let _ = self.file_watching.write().watch_filesystem(self.directories.servers_dir.as_ref().join(&*name_for_watch).into(), WatchTarget::ServerDir { id });
     }
 
     pub fn remove_instance(&self, id: InstanceID) {
@@ -409,7 +502,12 @@ impl BackendState {
         }
     }
 
-    pub fn load_instance_from_path(&self, path: &Path, mut show_errors: bool, show_success: bool) -> Option<InstanceID> {
+    pub fn load_instance_from_path(
+        &self,
+        path: &Path,
+        mut show_errors: bool,
+        show_success: bool,
+    ) -> Option<InstanceID> {
         let instance = Instance::load_from_folder(&path);
 
         let instance_id = {
@@ -419,7 +517,7 @@ impl BackendState {
             let Ok(mut instance) = instance else {
                 instance_state.instances.retain_mut(|existing| {
                     if &*existing.root_path == path {
-                        self.send.send(MessageToFrontend::InstanceRemoved { id: existing.id});
+                        self.send.send(MessageToFrontend::InstanceRemoved { id: existing.id });
                         show_errors = true;
                         false
                     } else {
@@ -457,10 +555,7 @@ impl BackendState {
             instance_state.instances_generation = instance_state.instances_generation.wrapping_add(1);
 
             let instance = instance_state.instances.insert(move |index| {
-                let instance_id = InstanceID {
-                    index,
-                    generation,
-                };
+                let instance_id = InstanceID { index, generation };
                 instance.id = instance_id;
                 instance
             });
@@ -468,7 +563,12 @@ impl BackendState {
             self.restore_mods_folder_if_stopped(instance);
 
             if show_success && instance.should_send_notifications() {
-                self.send.send_success(format!("Instance '{}' created", instance.name));
+                let kind = if instance.configuration.get_ref().server.is_some() {
+                    "Server"
+                } else {
+                    "Instance"
+                };
+                self.send.send_success(format!("{kind} '{}' created", instance.name));
             }
             let message = MessageToFrontend::InstanceAdded {
                 id: instance.id,
@@ -480,20 +580,24 @@ impl BackendState {
                 playtime: instance.playtime(),
                 worlds_state: instance.worlds_state.clone(),
                 servers_state: instance.servers_state.clone(),
-                content_states: enum_map::EnumMap::from_fn(|folder| {
-                    instance.content_state[folder].load_state.clone()
-                }),
+                content_states: enum_map::EnumMap::from_fn(|folder| instance.content_state[folder].load_state.clone()),
             };
             self.send.send(message);
 
             instance.id
         };
 
-        self.file_watching.write().watch_filesystem(path.into(), WatchTarget::InstanceDir { id: instance_id });
+        self.file_watching
+            .write()
+            .watch_filesystem(path.into(), WatchTarget::InstanceDir { id: instance_id });
         Some(instance_id)
     }
 
-    async fn handle(self: Arc<Self>, mut backend_recv: BackendReceiver, mut watcher_rx: Receiver<notify_debouncer_full::DebounceEventResult>) {
+    async fn handle(
+        self: Arc<Self>,
+        mut backend_recv: BackendReceiver,
+        mut watcher_rx: Receiver<notify_debouncer_full::DebounceEventResult>,
+    ) {
         let mut interval = tokio::time::interval(Duration::from_millis(1000));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         tokio::pin!(interval);
@@ -544,54 +648,54 @@ impl BackendState {
         self.send.send(MessageToFrontend::Quit);
     }
 
-    fn handle_tick(&self) {
+    fn handle_tick(self: &Arc<Self>) {
         self.meta.expire();
         self.mod_metadata_manager.write_changes();
         self.check_child_processes();
     }
 
-    fn check_child_processes(&self) {
+    fn check_child_processes(self: &Arc<Self>) {
         let mut any_process_alive = false;
+        let mut deferred_changes = Vec::new();
 
         let mut instance_state = self.instance_state.write();
         for instance in instance_state.instances.iter_mut() {
+            // Deleted while it was still launching, so it's only now got something to stop
+            if instance.delete_when_stopped && !instance.processes.is_empty() {
+                self.kill_instance(instance);
+            }
+
             let mut killed = false;
 
-            instance.processes.retain_mut(|process| {
-                match process.try_wait() {
-                    Ok(None) => true,
-                    Ok(Some(status)) => {
-                        log::info!("Child process {} is no longer alive: {}", process.id(), status);
-                        killed = true;
-                        false
-                    }
-                    Err(err) => {
-                        log::error!("An error occured while waiting for process {}: {:?}", process.id(), err);
-                        killed = true;
-                        false
-                    },
-                }
+            instance.processes.retain_mut(|process| match process.try_wait() {
+                Ok(None) => true,
+                Ok(Some(status)) => {
+                    log::info!("Child process {} is no longer alive: {}", process.id(), status);
+                    killed = true;
+                    false
+                },
+                Err(err) => {
+                    log::error!("An error occured while waiting for process {}: {:?}", process.id(), err);
+                    killed = true;
+                    false
+                },
             });
-            instance.closing_processes.retain_mut(|(process, _)| {
-                match process.try_wait() {
-                    Ok(None) => true,
-                    Ok(Some(status)) => {
-                        log::info!("Child process {} closed: {}", process.id(), status);
-                        killed = true;
-                        false
-                    }
-                    Err(err) => {
-                        log::error!("An error occured while waiting for closing process {}: {:?}", process.id(), err);
-                        killed = true;
-                        false
-                    },
-                }
+            instance.closing_processes.retain_mut(|(process, _)| match process.try_wait() {
+                Ok(None) => true,
+                Ok(Some(status)) => {
+                    log::info!("Child process {} closed: {}", process.id(), status);
+                    killed = true;
+                    false
+                },
+                Err(err) => {
+                    log::error!("An error occured while waiting for closing process {}: {:?}", process.id(), err);
+                    killed = true;
+                    false
+                },
             });
 
             let now = Instant::now();
-            let to_kill = instance.closing_processes.extract_if(.., |(_, deadline)| {
-                now > *deadline
-            });
+            let to_kill = instance.closing_processes.extract_if(.., |(_, deadline)| now > *deadline);
             for (process, _) in to_kill {
                 log::info!("Force killed process {}", process.id());
                 let result = process.kill();
@@ -605,7 +709,9 @@ impl BackendState {
             if killed {
                 instance.update_session();
                 self.send.send(instance.create_modify_message());
-            } else if let Some(launch_keepalive) = &instance.launch_keepalive && !launch_keepalive.is_alive() {
+            } else if let Some(launch_keepalive) = &instance.launch_keepalive
+                && !launch_keepalive.is_alive()
+            {
                 self.send.send(instance.create_modify_message());
             } else if instance.has_active_session() {
                 self.send.send(MessageToFrontend::InstancePlaytimeUpdated {
@@ -615,7 +721,14 @@ impl BackendState {
             }
 
             self.restore_mods_folder_if_stopped(instance);
+            if (instance.rename_folder_when_stopped || instance.delete_when_stopped) && instance.is_stopped() {
+                deferred_changes.push(instance.id);
+            }
             any_process_alive |= !instance.processes.is_empty() || !instance.closing_processes.is_empty();
+        }
+
+        for id in deferred_changes {
+            self.apply_deferred_changes(&mut instance_state, id);
         }
 
         self.quit_coordinator.set_can_quit(!any_process_alive);
@@ -630,18 +743,19 @@ impl BackendState {
                     Err(e) => {
                         log::warn!("Failed to read proxy password from keyring: {:?}", e);
                         None
-                    }
+                    },
                 },
                 Err(e) => {
                     log::warn!("Failed to initialize secret storage: {:?}", e);
                     None
-                }
+                },
             }
         } else {
             None
         };
 
-        self.http_client_provider.update(&*schema::USER_AGENT, &proxy_config, proxy_password.as_deref());
+        self.http_client_provider
+            .update(&*schema::USER_AGENT, &proxy_config, proxy_password.as_deref());
         self.meta.clear();
     }
 
@@ -662,7 +776,9 @@ impl BackendState {
         let mut last_auth_stage = None;
         let mut allow_backwards = true;
         loop {
-            if let Some(modal_action) = modal_action && modal_action.has_requested_cancel() {
+            if let Some(modal_action) = modal_action
+                && modal_action.has_requested_cancel()
+            {
                 return Err(LoginError::CancelledByUser);
             }
 
@@ -679,7 +795,8 @@ impl BackendState {
                 } else if stage < last_stage && !allow_backwards {
                     log::error!(
                         "Stage {:?} went backwards from {:?} when going backwards isn't allowed. This is most likely a bug with the auth flow!",
-                        stage, last_stage
+                        stage,
+                        last_stage
                     );
                     return Err(LoginError::LoginStageErrorBackwards);
                 } else if stage == last_stage {
@@ -849,25 +966,23 @@ impl BackendState {
         if disable {
             crate::syncing::apply_to_instance(&SyncTargets::default(), &self.directories, path, &mut instances);
         } else {
-            crate::syncing::apply_to_instance(&self.config.lock().get().sync_targets, &self.directories, path, &mut instances);
+            crate::syncing::apply_to_instance(
+                &self.config.lock().get().sync_targets,
+                &self.directories,
+                path,
+                &mut instances,
+            );
         }
     }
 
     pub fn restore_mods_folder_if_stopped(&self, instance: &mut Instance) {
-        if !instance.processes.is_empty() || !instance.closing_processes.is_empty() {
+        if !instance.is_stopped() {
             return;
         }
-        if let Some(keepalive) = &instance.launch_keepalive && keepalive.is_alive() {
-            return;
-        }
-
-        // Remove files which were temporarily added to the mods folder by the launcher
-        self.remove_temporary_mod_files(instance);
 
         let original_mods_dir = instance.root_path.join("original_mods");
         if !original_mods_dir.exists() {
             instance.frozen_mods_folder = false;
-            instance.frozen_mods_snapshot = None;
             return;
         }
 
@@ -883,13 +998,6 @@ impl BackendState {
             }
         }
 
-        if self.config.lock().get().allow_mod_edits_while_running {
-            // The user allowed editing mods while the game is running: keep the changes which were
-            // made to the mods folder instead of restoring the frozen snapshot
-            self.unfreeze_mods_folder(instance, &mod_dir, &original_mods_dir);
-            return;
-        }
-
         _ = std::fs::remove_dir_all(&mod_dir);
         if let Err(err) = std::fs::rename(&original_mods_dir, &mod_dir) {
             self.send.send_error(format!("Unable to restore mods directory: {}", err));
@@ -897,133 +1005,26 @@ impl BackendState {
         }
 
         instance.frozen_mods_folder = false;
-        instance.frozen_mods_snapshot = None;
-    }
-
-    /// Removes the files which were temporarily added to the mods folder by the launcher
-    /// (the children of modpacks). Files which were changed in the meantime are kept.
-    fn remove_temporary_mod_files(&self, instance: &mut Instance) {
-        for file in instance.temporary_mod_files.drain(..) {
-            let Ok(metadata) = std::fs::metadata(&file.path) else {
-                continue;
-            };
-
-            let unchanged = metadata.len() == file.size && metadata.modified().ok() == file.modified;
-            if unchanged {
-                _ = std::fs::remove_file(&file.path);
-            } else {
-                log::info!("Keeping modified temporary mod file {:?}", &file.path);
-            }
-        }
-    }
-
-    /// Unfreezes the mods folder of an instance which is currently running with a frozen mods
-    /// folder. The mods folder which the game is running with is kept as the real mods folder,
-    /// files which were not copied into it (disabled mods for example) are restored from the
-    /// frozen snapshot.
-    fn unfreeze_mods_folder(&self, instance: &mut Instance, mod_dir: &Path, original_mods_dir: &Path) {
-        // If there is no snapshot (the launcher was restarted while the game was running), all
-        // files of the frozen folder are restored, since it is unknown which ones were copied
-        let snapshot = match &instance.frozen_mods_snapshot {
-            Some(snapshot) => snapshot.clone(),
-            None => {
-                let mut source_files = FxHashSet::default();
-                collect_relative_files(original_mods_dir, original_mods_dir, &mut source_files);
-                FrozenModsSnapshot {
-                    source_files,
-                    copied_files: FxHashSet::default(),
-                }
-            }
-        };
-
-        // Remove the files which were added by the launcher (modpack children)
-        self.remove_temporary_mod_files(instance);
-
-        for relative in snapshot.source_files.iter() {
-            // Files which were copied into the frozen mods folder are already there and might
-            // have been changed by the user while the game was running
-            if snapshot.copied_files.contains(relative) {
-                continue;
-            }
-
-            let to = mod_dir.join(relative);
-            if to.exists() {
-                continue;
-            }
-
-            // If the mod was enabled while the game was running, the enabled file is already
-            // present and the disabled one is not needed anymore
-            if let Some(enabled) = relative.to_str().and_then(|name| name.strip_suffix(".disabled")) && mod_dir.join(enabled).exists() {
-                continue;
-            }
-
-            let from = original_mods_dir.join(relative);
-            if !from.exists() {
-                continue;
-            }
-
-            if let Some(parent) = to.parent() {
-                _ = std::fs::create_dir_all(parent);
-            }
-
-            if let Err(err) = crate::fs::fastcopy(&from, &to, true, false) {
-                log::error!("Unable to restore mod file {:?}: {err:?}", &to);
-            }
-        }
-
-        _ = std::fs::remove_dir_all(original_mods_dir);
-
-        instance.frozen_mods_folder = false;
-        instance.frozen_mods_snapshot = None;
-    }
-
-    /// Unfreezes the mods folders of all instances which are currently running with a frozen
-    /// mods folder. Used when the user enables editing mods while the game is running.
-    pub fn unfreeze_all_mods_folders(self: &Arc<Self>) {
-        let mut unfrozen = Vec::new();
-
-        {
-            let mut instance_state = self.instance_state.write();
-            for instance in instance_state.instances.iter_mut() {
-                if !instance.frozen_mods_folder {
-                    continue;
-                }
-
-                let mod_dir = instance.content_state[ContentFolder::Mods].path.clone();
-                let original_mods_dir = instance.root_path.join("original_mods");
-                if !original_mods_dir.exists() {
-                    instance.frozen_mods_folder = false;
-                    instance.frozen_mods_snapshot = None;
-                    continue;
-                }
-
-                self.unfreeze_mods_folder(instance, &mod_dir, &original_mods_dir);
-                unfrozen.push(instance.id);
-            }
-        }
-
-        // Reload the mods of the instances which were unfrozen
-        let mut instance_state = self.instance_state.write();
-        for id in unfrozen {
-            let Some(instance) = instance_state.instances.get_mut(id) else {
-                continue;
-            };
-
-            instance.mark_content_dirty(self, ContentFolder::Mods, FolderChanges::all_dirty(), true);
-        }
     }
 
     pub async fn prelaunch_setup_mods(self: &Arc<Self>, id: InstanceID, modal_action: &ModalAction) {
-        let (loader, minecraft_version, root_dir, dot_minecraft_dir, mods_dir) = if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-            if !instance.processes.is_empty() {
-                return;
-            }
+        let (loader, minecraft_version, root_dir, dot_minecraft_dir, mods_dir) =
+            if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+                if !instance.processes.is_empty() {
+                    return;
+                }
 
-            let configuration = instance.configuration.get();
-            (configuration.loader, configuration.minecraft_version, instance.root_path.clone(), instance.dot_minecraft_path.clone(), instance.content_state[ContentFolder::Mods].path.clone())
-        } else {
-            return;
-        };
+                let configuration = instance.configuration.get();
+                (
+                    configuration.loader,
+                    configuration.minecraft_version,
+                    instance.root_path.clone(),
+                    instance.dot_minecraft_path.clone(),
+                    instance.content_state[ContentFolder::Mods].path.clone(),
+                )
+            } else {
+                return;
+            };
 
         if !mods_dir.is_dir() {
             return;
@@ -1067,59 +1068,19 @@ impl BackendState {
             }
         }
 
-        let allow_mod_edits = self.config.lock().get().allow_mod_edits_while_running;
-
-        let mod_copies = self.apply_modpack_and_collect_mods(loader, minecraft_version, &mods, &dot_minecraft_dir, &mods_dir, modal_action, !allow_mod_edits).await;
-
-        if allow_mod_edits {
-            // The mods folder is not frozen: the game is started with the real mods folder, which
-            // means that mods can be installed, deleted and updated while the game is running and
-            // that those changes are kept when the game stops
-            let tracker = modal_action.push_tracker("Applying modpack mods".into());
-            let temporary_files = self.apply_copies_to_mods_dir(mod_copies.into_iter().filter(|copy| copy.from_modpack).collect(), &mods_dir, &tracker);
-            tracker.set_finished(ProgressTrackerFinishType::Normal);
-
-            if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                instance.frozen_mods_folder = false;
-                instance.frozen_mods_snapshot = None;
-                instance.temporary_mod_files = temporary_files;
-            }
-
-            return;
-        }
-
-        // Take a snapshot of the mods folder, so that changes which were made to it while the
-        // game was running can be kept if the user allows editing mods while the game is running
-        let mut source_files = FxHashSet::default();
-        collect_relative_files(&mods_dir, &mods_dir, &mut source_files);
-
-        let mut copied_files = FxHashSet::default();
-        for content in mods.iter() {
-            if !content.enabled {
-                continue;
-            }
-            if content.content_summary.extra.modpack_files().is_some() {
-                continue;
-            }
-            if let Ok(relative) = content.path.strip_prefix(&mods_dir) {
-                copied_files.insert(relative.to_path_buf());
-            }
-        }
-        for other_file in other_files.iter() {
-            let path = mods_dir.join(other_file);
-            if path.is_dir() {
-                collect_relative_files(&path, &mods_dir, &mut copied_files);
-            } else {
-                copied_files.insert(other_file.clone());
-            }
-        }
+        let mod_copies = self
+            .apply_modpack_and_collect_mods(
+                loader,
+                minecraft_version,
+                &mods,
+                &dot_minecraft_dir,
+                &mods_dir,
+                modal_action,
+            )
+            .await;
 
         if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
             instance.frozen_mods_folder = true;
-            instance.frozen_mods_snapshot = Some(FrozenModsSnapshot {
-                source_files,
-                copied_files,
-            });
         }
 
         let original_mods_dir = root_dir.join("original_mods");
@@ -1131,12 +1092,8 @@ impl BackendState {
         _ = std::fs::create_dir_all(&mods_dir);
 
         let copy_tracker = modal_action.push_tracker("Copying immutable mods directory".into());
-        let temporary_files = self.apply_copies_to_mods_dir(mod_copies, &mods_dir, &copy_tracker);
+        self.apply_copies_to_mods_dir(mod_copies, &mods_dir, &copy_tracker);
         copy_tracker.set_finished(ProgressTrackerFinishType::Normal);
-
-        if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-            instance.temporary_mod_files = temporary_files;
-        }
 
         // Copy any additional files which aren't mods
         if !other_files.is_empty() {
@@ -1177,12 +1134,20 @@ impl BackendState {
         }
     }
 
-    pub async fn apply_modpack_and_collect_mods(self: &Arc<Self>, loader: Loader, minecraft_version: Ustr, mods: &[InstanceContentSummary], dot_minecraft_dir: &Path, mod_dir: &Path, modal_action: &ModalAction, collect_mod_copies: bool) -> Vec<PrelaunchModCopy> {
+    pub async fn apply_modpack_and_collect_mods(
+        self: &Arc<Self>,
+        loader: Loader,
+        minecraft_version: Ustr,
+        mods: &[InstanceContentSummary],
+        dot_minecraft_dir: &Path,
+        mod_dir: &Path,
+        modal_action: &ModalAction,
+    ) -> Vec<PrelaunchModCopy> {
         let mut mod_copies = Vec::new();
 
         struct ModpackInstall {
             aux_path: Option<PathBuf>,
-            files: Vec<ModpackFile>
+            files: Vec<ModpackFile>,
         }
 
         let mut modpack_installs = Vec::new();
@@ -1193,69 +1158,74 @@ impl BackendState {
                 continue;
             }
 
-            let content_summary = if self.download_modpack_children(summary, loader, minecraft_version, modal_action).await {
-                self.mod_metadata_manager.get_path(&summary.path)
-            } else {
-                summary.content_summary.clone()
-            };
+            let content_summary =
+                if self.download_modpack_children(summary, loader, minecraft_version, modal_action).await {
+                    self.mod_metadata_manager.get_path(&summary.path)
+                } else {
+                    summary.content_summary.clone()
+                };
 
             let modpack = match &content_summary.extra {
-                ContentType::ModrinthModpack { files, .. } => {
-                    Some(files)
-                },
-                ContentType::CurseforgeModpack { unknown_files, files, .. } => {
+                ContentType::ModrinthModpack { files, .. } => Some(files),
+                ContentType::CurseforgeModpack {
+                    unknown_files, files, ..
+                } => {
                     if !unknown_files.is_empty() {
                         log::warn!("Unable to resolve some curseforge files, mods might be missing from modpack");
                     }
                     Some(files)
                 },
                 _ => {
-                    if !collect_mod_copies {
-                        None
-                    } else {
-                        let path = &summary.path;
-                        let Ok(rel_path) = path.strip_prefix(&mod_dir) else {
-                            continue;
-                        };
+                    let path = &summary.path;
+                    let Ok(rel_path) = path.strip_prefix(&mod_dir) else {
+                        continue;
+                    };
 
-                        let extension = path.extension().and_then(OsStr::to_str);
-                        let content_library_path = crate::fs::create_content_library_path(&content_library_dir, summary.content_summary.hash, extension);
+                    let extension = path.extension().and_then(OsStr::to_str);
+                    let content_library_path = crate::fs::create_content_library_path(
+                        &content_library_dir,
+                        summary.content_summary.hash,
+                        extension,
+                    );
 
-                        if content_library_path.exists() {
-                            mod_copies.push(PrelaunchModCopy {
-                                path: rel_path.to_path_buf(),
-                                source: PrelaunchModCopySource::FromContentLibrary { hash: summary.content_summary.hash },
-                                from_modpack: false,
-                            });
-                        } else if let Ok(file) = std::fs::read(&path) {
-                            mod_copies.push(PrelaunchModCopy {
-                                path: rel_path.to_path_buf(),
-                                source: PrelaunchModCopySource::FromBytes { bytes: file.into() },
-                                from_modpack: false,
-                            });
-                        }
-
-                        None
+                    if content_library_path.exists() {
+                        mod_copies.push(PrelaunchModCopy {
+                            path: rel_path.to_path_buf(),
+                            source: PrelaunchModCopySource::FromContentLibrary {
+                                hash: summary.content_summary.hash,
+                            },
+                        });
+                    } else if let Ok(file) = std::fs::read(&path) {
+                        mod_copies.push(PrelaunchModCopy {
+                            path: rel_path.to_path_buf(),
+                            source: PrelaunchModCopySource::FromBytes { bytes: file.into() },
+                        });
                     }
-                }
+
+                    None
+                },
             };
 
             if let Some(files) = modpack {
-                let filtered_files = files.iter().filter(|dl| {
-                    let mut id = None;
-                    let mut name = None;
+                let filtered_files = files
+                    .iter()
+                    .filter(|dl| {
+                        let mut id = None;
+                        let mut name = None;
 
-                    if let Some(content_summary) = &dl.summary {
-                        id = content_summary.id.as_ref().map(|s| &**s);
-                        name = content_summary.name.as_ref().map(|s| &**s);
-                    }
+                        if let Some(content_summary) = &dl.summary {
+                            id = content_summary.id.as_ref().map(|s| &**s);
+                            name = content_summary.name.as_ref().map(|s| &**s);
+                        }
 
-                    summary.disabled_children.is_enabled(dl.default_disabled, id, name, dl.path.as_str())
-                }).cloned().collect::<Vec<_>>();
+                        summary.disabled_children.is_enabled(dl.default_disabled, id, name, dl.path.as_str())
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
 
                 modpack_installs.push(ModpackInstall {
                     aux_path: crate::fs::pandora_aux_path_for_content(&summary),
-                    files: filtered_files
+                    files: filtered_files,
                 });
             }
         }
@@ -1268,7 +1238,12 @@ impl BackendState {
                 None
             };
 
-            fn should_override_file(path: &str, dest: &Path, new_sha1: [u8; 20], aux: &Option<AuxiliaryContentMeta>) -> bool {
+            fn should_override_file(
+                path: &str,
+                dest: &Path,
+                new_sha1: [u8; 20],
+                aux: &Option<AuxiliaryContentMeta>,
+            ) -> bool {
                 let Some(aux) = aux else {
                     return true;
                 };
@@ -1313,10 +1288,7 @@ impl BackendState {
                         if let Some(filename) = rel_path.strip_prefix("mods") {
                             mod_copies.push(PrelaunchModCopy {
                                 path: filename.to_path(Path::new(".")),
-                                source: PrelaunchModCopySource::FromBytes {
-                                    bytes: bytes.clone()
-                                },
-                                from_modpack: true,
+                                source: PrelaunchModCopySource::FromBytes { bytes: bytes.clone() },
                             });
                         } else {
                             let dest_path = rel_path.to_path(&dot_minecraft_dir);
@@ -1324,7 +1296,9 @@ impl BackendState {
                             if should_override_file(file.path.as_str(), &dest_path, file.hash, &aux) {
                                 if let Some(aux) = &mut aux {
                                     let sha1 = hex::encode(file.hash);
-                                    aux.applied_overrides.filename_to_hash.insert(file.path.as_str().into(), sha1.into());
+                                    aux.applied_overrides
+                                        .filename_to_hash
+                                        .insert(file.path.as_str().into(), sha1.into());
                                     aux_changed = true;
                                 }
 
@@ -1335,20 +1309,23 @@ impl BackendState {
                         if let Some(filename) = rel_path.strip_prefix("mods") {
                             mod_copies.push(PrelaunchModCopy {
                                 path: filename.to_path(Path::new(".")),
-                                source: PrelaunchModCopySource::FromContentLibrary {
-                                    hash: file.hash
-                                },
-                                from_modpack: true,
+                                source: PrelaunchModCopySource::FromContentLibrary { hash: file.hash },
                             });
                         } else {
                             let dest_path = rel_path.to_path(&dot_minecraft_dir);
 
-                            let content_path = crate::fs::create_content_library_path(content_library_dir, file.hash, rel_path.extension());
+                            let content_path = crate::fs::create_content_library_path(
+                                content_library_dir,
+                                file.hash,
+                                rel_path.extension(),
+                            );
 
                             if should_override_file(file.path.as_str(), &dest_path, file.hash, &aux) {
                                 if let Some(aux) = &mut aux {
                                     let sha1 = hex::encode(file.hash);
-                                    aux.applied_overrides.filename_to_hash.insert(file.path.as_str().into(), sha1.into());
+                                    aux.applied_overrides
+                                        .filename_to_hash
+                                        .insert(file.path.as_str().into(), sha1.into());
                                     aux_changed = true;
                                 }
 
@@ -1361,7 +1338,9 @@ impl BackendState {
                     tracker.add_count(1);
                 }
 
-                if let Some(aux_path) = &modpack_install.aux_path && aux_changed {
+                if let Some(aux_path) = &modpack_install.aux_path
+                    && aux_changed
+                {
                     if let Ok(bytes) = serde_json::to_vec(aux.as_ref().unwrap()) {
                         _ = crate::fs::write_safe(&aux_path, &bytes);
                     }
@@ -1374,12 +1353,15 @@ impl BackendState {
         mod_copies
     }
 
-    pub fn apply_copies_to_mods_dir(&self, mod_copies: Vec<PrelaunchModCopy>, mods_dir: &Path, tracker: &ProgressTracker) -> Vec<TemporaryModFile> {
+    pub fn apply_copies_to_mods_dir(
+        &self,
+        mod_copies: Vec<PrelaunchModCopy>,
+        mods_dir: &Path,
+        tracker: &ProgressTracker,
+    ) {
         tracker.set_total(mod_copies.len());
 
         let content_library_dir = &self.directories.content_library_dir.clone();
-
-        let mut temporary_files = Vec::new();
 
         for mod_copy in mod_copies {
             let target_path = mods_dir.join(&mod_copy.path);
@@ -1403,41 +1385,41 @@ impl BackendState {
                     }
                 },
             }
-
-            if mod_copy.from_modpack {
-                temporary_files.push(TemporaryModFile {
-                    size: std::fs::metadata(&target_path).map(|metadata| metadata.len()).unwrap_or_default(),
-                    modified: std::fs::metadata(&target_path).and_then(|metadata| metadata.modified()).ok(),
-                    path: target_path,
-                });
-            }
-
             tracker.add_count(1);
         }
-
-        temporary_files
     }
 
-    pub async fn download_modpack_children(self: &Arc<Self>, summary: &InstanceContentSummary, loader: Loader, minecraft_version: Ustr, modal_action: &ModalAction) -> bool {
+    pub async fn download_modpack_children(
+        self: &Arc<Self>,
+        summary: &InstanceContentSummary,
+        loader: Loader,
+        minecraft_version: Ustr,
+        modal_action: &ModalAction,
+    ) -> bool {
         let mut curseforge_file_ids = Vec::new();
 
-        let (files, fallback_source) = if let ContentType::ModrinthModpack { files, .. } = &summary.content_summary.extra {
-            (files.to_vec(), ContentSource::ModrinthUnknown)
-        } else if let ContentType::CurseforgeModpack { unknown_files, files, .. } = &summary.content_summary.extra {
-            for unknown_file in unknown_files.iter() {
-                curseforge_file_ids.push(unknown_file.file_id);
-            }
+        let (files, fallback_source) =
+            if let ContentType::ModrinthModpack { files, .. } = &summary.content_summary.extra {
+                (files.to_vec(), ContentSource::ModrinthUnknown)
+            } else if let ContentType::CurseforgeModpack {
+                unknown_files, files, ..
+            } = &summary.content_summary.extra
+            {
+                for unknown_file in unknown_files.iter() {
+                    curseforge_file_ids.push(unknown_file.file_id);
+                }
 
-            (files.to_vec(), ContentSource::Manual)
-        } else {
-            return false;
-        };
+                (files.to_vec(), ContentSource::Manual)
+            } else {
+                return false;
+            };
 
         let mut content_install_files = Vec::new();
         let mut manual_downloads = Vec::new();
-
         for file in files.iter() {
-            if let Some(summary) = &file.summary && summary.hash == file.hash {
+            if let Some(summary) = &file.summary
+                && summary.hash == file.hash
+            {
                 continue;
             }
 
@@ -1466,9 +1448,12 @@ impl BackendState {
             let tracker = modal_action.push_tracker("Requesting download URLs from CurseForge".into());
             tracker.set_total(1);
 
-            let files_result = self.meta.fetch(CurseforgeGetFilesMetadataItem(&CurseforgeGetFilesRequest {
-                file_ids: curseforge_file_ids,
-            })).await;
+            let files_result = self
+                .meta
+                .fetch(CurseforgeGetFilesMetadataItem(&CurseforgeGetFilesRequest {
+                    file_ids: curseforge_file_ids,
+                }))
+                .await;
 
             tracker.set_count(1);
             tracker.set_finished(ProgressTrackerFinishType::from_err(files_result.is_err()));
@@ -1478,8 +1463,7 @@ impl BackendState {
 
             if let Ok(files) = files_result {
                 for file in files.data.iter() {
-                    let sha1 = file.hashes.iter()
-                        .find(|hash| hash.algo == 1).map(|hash| &hash.value);
+                    let sha1 = file.hashes.iter().find(|hash| hash.algo == 1).map(|hash| &hash.value);
                     let Some(sha1) = sha1 else {
                         continue;
                     };
@@ -1490,11 +1474,14 @@ impl BackendState {
                         continue;
                     };
 
-                    self.mod_metadata_manager.set_cached_curseforge_info(file.id, CachedCurseforgeFileInfo {
-                        hash,
-                        filename: file.file_name.clone(),
-                        disabled_third_party_downloads: file.download_url.is_none()
-                    });
+                    self.mod_metadata_manager.set_cached_curseforge_info(
+                        file.id,
+                        CachedCurseforgeFileInfo {
+                            hash,
+                            filename: file.file_name.clone(),
+                            disabled_third_party_downloads: file.download_url.is_none(),
+                        },
+                    );
 
                     let Some(filename) = SafePath::new(&file.file_name) else {
                         log::warn!("Skipping file because of invalid filename: {}", file.file_name);
@@ -1510,12 +1497,16 @@ impl BackendState {
                                 sha1: hash,
                                 size: file.file_length as usize,
                             },
-                            content_source: ContentSource::CurseforgeProject { project_id: file.mod_id },
+                            content_source: ContentSource::CurseforgeProject {
+                                project_id: file.mod_id,
+                            },
                             reason: ContentInstallReason::Modpack,
                         });
                     } else {
                         manual_download_files.push((file.clone(), hash));
-                        manual_download_tasks.push(self.meta.fetch(CurseforgeProjectItem { project_id: file.mod_id }));
+                        manual_download_tasks.push(self.meta.fetch(CurseforgeProjectItem {
+                            project_id: file.mod_id,
+                        }));
                     }
                 }
             }
@@ -1531,8 +1522,6 @@ impl BackendState {
 
                     manual_downloads.push(ManualCurseforgeDownload::new(&file, &project, hash));
                 }
-
-
             }
         }
 
@@ -1541,8 +1530,7 @@ impl BackendState {
                 target: bridge::install::InstallTarget::Library,
                 loader,
                 minecraft_version,
-                servers: [].into(),
-                    files: content_install_files.into(),
+                files: content_install_files.into(),
             };
 
             if !manual_downloads.is_empty() {
@@ -1552,7 +1540,7 @@ impl BackendState {
                 _ = futures::join! {
                     self.install_content(content_install, modal_action.clone()),
                     async move {
-                        self.create_manual_curseforge_download_session(manual_downloads.clone(), true).await;
+                        self.create_manual_curseforge_download_session(manual_downloads.clone()).await;
                         tracker.add_count(1);
                         tracker.set_finished(ProgressTrackerFinishType::Normal);
                     },
@@ -1566,7 +1554,7 @@ impl BackendState {
             // Show manual downloads
             let tracker = modal_action.push_tracker("Waiting for manual downloads".into());
             tracker.add_total(1);
-            self.create_manual_curseforge_download_session(manual_downloads.clone(), true).await;
+            self.create_manual_curseforge_download_session(manual_downloads.clone()).await;
             tracker.add_count(1);
             tracker.set_finished(ProgressTrackerFinishType::Normal);
 
@@ -1576,8 +1564,21 @@ impl BackendState {
         }
     }
 
-    pub fn create_instance_sanitized(&self, name: &str, version: &str, loader: Loader, icon: Option<EmbeddedOrRaw>) -> Option<PathBuf> {
-        let mut name = sanitize_filename::sanitize_with_options(name, sanitize_filename::Options { windows: true, ..Default::default() });
+    pub fn create_instance_sanitized(
+        &self,
+        name: &str,
+        version: &str,
+        loader: Loader,
+        icon: Option<EmbeddedOrRaw>,
+        group: Option<Arc<str>>,
+    ) -> Option<PathBuf> {
+        let mut name = sanitize_filename::sanitize_with_options(
+            name,
+            sanitize_filename::Options {
+                windows: true,
+                ..Default::default()
+            },
+        );
 
         if self.instance_state.read().instances.iter().any(|i| i.name == name) {
             let original_name = name.clone();
@@ -1590,46 +1591,103 @@ impl BackendState {
             }
         }
 
-        return self.create_instance(&name, version, loader, icon);
+        return self.create_instance(&name, version, loader, icon, group);
     }
 
-    pub fn create_instance(&self, name: &str, version: &str, loader: Loader, icon: Option<EmbeddedOrRaw>) -> Option<PathBuf> {
-        log::info!("Creating instance {name}");
+    pub fn create_instance(
+        &self,
+        name: &str,
+        version: &str,
+        loader: Loader,
+        icon: Option<EmbeddedOrRaw>,
+        group: Option<Arc<str>>,
+    ) -> Option<PathBuf> {
+        self.create_instance_configured(name, version, loader, icon, |configuration| configuration.group = group)
+    }
+
+    /// Creates an instance, letting the caller fill in the rest of its configuration before it is
+    /// first written. Writing it all at once matters because the filesystem watcher loads new
+    /// instance folders on its own, and would otherwise see a half-configured instance.
+    pub fn create_instance_configured(
+        &self,
+        name: &str,
+        version: &str,
+        loader: Loader,
+        icon: Option<EmbeddedOrRaw>,
+        configure: impl FnOnce(&mut InstanceConfiguration),
+    ) -> Option<PathBuf> {
+        self.create_instance_configured_inner(
+            &self.directories.instances_dir,
+            name,
+            version,
+            loader,
+            icon,
+            false,
+            configure,
+        )
+    }
+
+    pub fn create_instance_configured_inner(
+        &self,
+        parent_dir: &Path,
+        name: &str,
+        version: &str,
+        loader: Loader,
+        icon: Option<EmbeddedOrRaw>,
+        is_server: bool,
+        configure: impl FnOnce(&mut InstanceConfiguration),
+    ) -> Option<PathBuf> {
+        let kind = if is_server { "server" } else { "instance" };
+        log::info!("Creating {kind} {name}");
         if !crate::fs::is_single_component_path_str(&name) {
-            self.send.send_warning(format!("Unable to create instance, name must not be a path: {}", name));
+            self.send
+                .send_warning(format!("Unable to create {kind}, name must not be a path: {}", name));
             return None;
         }
-        if !sanitize_filename::is_sanitized_with_options(&*name, sanitize_filename::OptionsForCheck { windows: true, ..Default::default() }) {
-            self.send.send_warning(format!("Unable to create instance, name is invalid: {}", name));
+        if !sanitize_filename::is_sanitized_with_options(
+            &*name,
+            sanitize_filename::OptionsForCheck {
+                windows: true,
+                ..Default::default()
+            },
+        ) {
+            self.send.send_warning(format!("Unable to create {kind}, name is invalid: {}", name));
             return None;
         }
-        if self.instance_state.read().instances.iter().any(|i| i.name == name) {
-            self.send.send_warning("Unable to create instance, name is already used".to_string());
+        if self.instance_state.read().is_name_taken(name, None, is_server) {
+            self.send.send_warning(format!("Unable to create {kind}, name is already used"));
             return None;
         }
 
-        self.file_watching.write().watch_filesystem(self.directories.instances_dir.clone(), WatchTarget::InstancesDir);
+        let watch_target = if is_server {
+            WatchTarget::ServersDir
+        } else {
+            WatchTarget::InstancesDir
+        };
+        self.file_watching
+            .write()
+            .watch_filesystem(parent_dir.to_path_buf().into(), watch_target);
 
-        let instance_dir = self.directories.instances_dir.join(name);
+        let instance_dir = parent_dir.join(name);
 
         _ = std::fs::create_dir_all(&instance_dir);
 
         let mut instance_info = InstanceConfiguration::new(version.into(), loader);
+        configure(&mut instance_info);
 
         match icon {
             Some(EmbeddedOrRaw::Embedded(e)) => {
                 instance_info.instance_fallback_icon = Some(e.into());
             },
             Some(EmbeddedOrRaw::Raw(image_bytes)) => {
-                if let Ok(format) = image::guess_format(&*image_bytes) {
-                    if format == ImageFormat::Png {
-                        let icon_path = instance_dir.join("icon.png");
-                        crate::fs::write_safe(&icon_path, &*image_bytes).unwrap();
-                    } else {
-                        self.send.send_error("Unable to apply icon: only pngs are supported");
-                    }
-                } else {
-                    self.send.send_error("Unable to apply icon: unknown format");
+                let Some(format) = crate::instance::IconFormat::from_bytes(&image_bytes) else {
+                    self.send.send_error("Unable to apply icon: only png and gif are supported");
+                    return None;
+                };
+
+                format.clear_others(&instance_dir);
+                if crate::fs::write_safe(&instance_dir.join(format.file_name()), &*image_bytes).is_err() {
+                    self.send.send_error("Unable to save instance icon");
                 }
             },
             None => {},
@@ -1643,33 +1701,209 @@ impl BackendState {
 
     pub async fn rename_instance(self: &Arc<Self>, id: InstanceID, name: &str) {
         if !crate::fs::is_single_component_path_str(&name) {
-            self.send.send_warning(format!("Unable to rename instance, name must not be a path: {}", name));
+            self.send
+                .send_warning(format!("Unable to rename instance, name must not be a path: {}", name));
             return;
         }
-        if !sanitize_filename::is_sanitized_with_options(&*name, sanitize_filename::OptionsForCheck { windows: true, ..Default::default() }) {
+        if !sanitize_filename::is_sanitized_with_options(
+            &*name,
+            sanitize_filename::OptionsForCheck {
+                windows: true,
+                ..Default::default()
+            },
+        ) {
             self.send.send_warning(format!("Unable to rename instance, name is invalid: {}", name));
             return;
         }
-        if self.instance_state.read().instances.iter().any(|i| i.name == name) {
-            self.send.send_warning("Unable to rename instance, name is already used".to_string());
+        let mut instance_state = self.instance_state.write();
+        let is_server = instance_state.instances.get(id).map_or(false, |inst| inst.configuration.get_ref().server.is_some());
+        if instance_state.is_name_taken(name, Some(id), is_server) {
+            let kind = if is_server { "server" } else { "instance" };
+            self.send.send_warning(format!("Unable to rename {kind}, name is already used"));
+            return;
+        }
+        let Some(instance) = instance_state.instances.get_mut(id) else {
+            return;
+        };
+
+        if instance.folder_name() == Some(name) {
+            // Back to the name its folder still has, which calls off a rename waiting for it to stop
+            if instance.name != name {
+                let old_name = std::mem::replace(&mut instance.name, name.into());
+                instance.rename_folder_when_stopped = false;
+                self.send.send(instance.create_modify_message());
+                self.follow_instance_rename(&mut instance_state, id, &old_name, name);
+            }
             return;
         }
 
-        if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-            if cfg!(windows) {
-                self.file_watching.write().unwatch_subdirectories_of_instance(id);
-                instance.mark_all_dirty(self, false);
-            }
+        if !instance.is_stopped() {
+            // The game was given its folder by path, so moving the folder now would pull it out
+            // from under the game, which then finds its server list and worlds gone and writes
+            // its settings into a folder that no longer exists. The new name shows straight
+            // away, and the folder follows once the game stops
+            let old_name = std::mem::replace(&mut instance.name, name.into());
+            instance.rename_folder_when_stopped = true;
+            self.send.send(instance.create_modify_message());
+            self.follow_instance_rename(&mut instance_state, id, &old_name, name);
+            return;
+        }
 
-            let new_instance_dir = self.directories.instances_dir.join(name);
-            if let Err(err) = std::fs::rename(&instance.root_path, new_instance_dir) {
-                self.send.send_error(format!("Unable to rename instance folder: {}", err));
+        self.move_instance_folder(&mut instance_state, id, name);
+    }
+
+    /// Renames the folder of the instance `id` to `name`. The filesystem watcher sees the rename
+    /// and updates the instance from it.
+    fn move_instance_folder(self: &Arc<Self>, instance_state: &mut BackendStateInstances, id: InstanceID, name: &str) {
+        let Some(instance) = instance_state.instances.get_mut(id) else {
+            return;
+        };
+        instance.rename_folder_when_stopped = false;
+
+        if cfg!(windows) {
+            self.file_watching.write().unwatch_subdirectories_of_instance(id);
+            instance.mark_all_dirty(self, false);
+        }
+
+        let is_server = instance.configuration.get_ref().server.is_some();
+        let parent_dir = if is_server {
+            &self.directories.servers_dir
+        } else {
+            &self.directories.instances_dir
+        };
+        let new_instance_dir = parent_dir.join(name);
+        let Err(err) = std::fs::rename(&instance.root_path, new_instance_dir) else {
+            return;
+        };
+
+        self.send.send_error(format!("Unable to rename instance folder: {}", err));
+        if cfg!(windows) {
+            instance.rewatch_directories(&mut self.file_watching.write());
+        }
+
+        // A rename that waited for the instance to stop has already given it the new name
+        if let Some(folder_name) = instance.folder_name().map(Ustr::from)
+            && instance.name != folder_name
+        {
+            let old_name = std::mem::replace(&mut instance.name, folder_name);
+            self.send.send(instance.create_modify_message());
+            self.follow_instance_rename(instance_state, id, &old_name, &folder_name);
+        }
+    }
+
+    /// Carries out what had to wait for the instance `id` to stop: deleting it, or renaming its
+    /// folder to the name it was given while it ran.
+    fn apply_deferred_changes(self: &Arc<Self>, instance_state: &mut BackendStateInstances, id: InstanceID) {
+        let Some(instance) = instance_state.instances.get_mut(id) else {
+            return;
+        };
+        if !instance.is_stopped() {
+            return;
+        }
+
+        if instance.delete_when_stopped {
+            instance.delete_when_stopped = false;
+            instance.rename_folder_when_stopped = false;
+            if let Err(err) = std::fs::remove_dir_all(&instance.root_path) {
+                self.send.send_error(format!("Unable to delete instance folder: {}", err));
+            }
+        } else if instance.rename_folder_when_stopped {
+            let name = instance.name;
+            self.move_instance_folder(instance_state, id, &name);
+        }
+    }
+
+    /// Updates what refers to the instance `id` by name once it's renamed: the servers made from
+    /// it, and the shortcuts made to launch it.
+    pub fn follow_instance_rename(
+        &self,
+        instance_state: &mut BackendStateInstances,
+        id: InstanceID,
+        old_name: &str,
+        new_name: &str,
+    ) {
+        if old_name == new_name {
+            return;
+        }
+
+        for instance in instance_state.instances.iter_mut() {
+            let is_linked = instance
+                .configuration
+                .get()
+                .server
+                .as_ref()
+                .is_some_and(|server| server.linked_instance.as_deref() == Some(old_name));
+            if !is_linked {
+                continue;
+            }
+            instance.configuration.modify(|configuration| {
+                if let Some(server) = &mut configuration.server {
+                    server.linked_instance = Some(new_name.into());
+                }
+            });
+            self.send.send(instance.create_modify_message());
+        }
+
+        // Shortcuts start the instance by name, so they'd stop working
+        let Some(instance) = instance_state.instances.get_mut(id) else {
+            return;
+        };
+        if instance.configuration.get().created_shortcuts.is_empty() {
+            return;
+        }
+        let executable = &bridge::launcher::current().executable;
+        let args = &["--run-instance", new_name];
+        let shortcuts: Vec<Arc<str>> = instance
+            .configuration
+            .get()
+            .created_shortcuts
+            .iter()
+            .map(|path| PathBuf::from(&**path))
+            .filter(|path| path.exists())
+            .filter_map(|path| crate::shortcut::update_shortcut(path, old_name, new_name, executable, args))
+            .map(|path| path.to_string_lossy().into())
+            .collect();
+        instance.configuration.modify(|configuration| configuration.created_shortcuts = shortcuts);
+    }
+
+    /// Asks the instance's processes to close, and kills them if they haven't within 3 seconds.
+    pub fn kill_instance(&self, instance: &mut Instance) {
+        self.servers.mark_stopping(instance.id);
+
+        for (process, _) in instance.closing_processes.drain(..) {
+            let result = process.kill();
+
+            if let Err(err) = result {
+                self.send.send_error("Failed to kill instance");
+                log::error!("Failed to kill instance: {err:?}");
             }
         }
 
+        let now = Instant::now();
+        for mut process in instance.processes.drain(..) {
+            let mut result = process.close();
+            if result.is_err() {
+                result = process.kill();
+            } else {
+                instance.closing_processes.push((process, now + Duration::from_secs(3)));
+            }
+
+            if let Err(err) = result {
+                self.send.send_error("Failed to kill instance");
+                log::error!("Failed to kill instance: {err:?}");
+            }
+        }
+
+        instance.update_session();
+        self.send.send(instance.create_modify_message());
+        self.restore_mods_folder_if_stopped(instance);
     }
 
-    pub async fn get_login_info(&self, modal_action: &ModalAction, instance_account: Option<Uuid>) -> Option<MinecraftLoginInfo> {
+    pub async fn get_login_info(
+        &self,
+        modal_action: &ModalAction,
+        instance_account: Option<Uuid>,
+    ) -> Option<MinecraftLoginInfo> {
         let selected_account_with_name = {
             let mut account_info = self.account_info.write();
             let account_info = account_info.get();
@@ -1680,8 +1914,8 @@ impl BackendState {
                         return Some(MinecraftLoginInfo {
                             uuid,
                             username: account.username.clone(),
-                            access_token: None
-                        })
+                            access_token: None,
+                        });
                     }
                     Some((uuid, account.username.clone()))
                 } else {
@@ -1726,7 +1960,7 @@ impl BackendStateFileWatching {
             let is_just_long_path_prefixed = if cfg!(windows) {
                 let canonical_bytes = canonical.as_os_str().as_encoded_bytes();
                 let path_bytes = path.as_os_str().as_encoded_bytes();
-                canonical_bytes.len() == path_bytes.len()+4
+                canonical_bytes.len() == path_bytes.len() + 4
                     && &canonical_bytes[..4] == b"\\\\?\\"
                     && &canonical_bytes[4..] == path_bytes
             } else {
@@ -1739,7 +1973,9 @@ impl BackendStateFileWatching {
             }
         };
 
-        if let Some(old_path) = self.watch_target_to_path.get(&target) && old_path == &path {
+        if let Some(old_path) = self.watch_target_to_path.get(&target)
+            && old_path == &path
+        {
             let old_canonical = self.symlink_link_to_src.get(old_path).cloned().unwrap_or(old_path.clone());
             if old_canonical == canonical {
                 return;
@@ -1797,9 +2033,7 @@ impl BackendStateFileWatching {
             WatchTarget::InstanceWorldDir { id },
             WatchTarget::InstanceSavesDir { id },
         ];
-        let content_folder_targets = ContentFolder::iter().map(|folder| {
-            WatchTarget::InstanceContentDir { id, folder }
-        });
+        let content_folder_targets = ContentFolder::iter().map(|folder| WatchTarget::InstanceContentDir { id, folder });
         for target in targets.into_iter().chain(content_folder_targets) {
             if let Some(path) = self.watch_target_to_path.remove(&target) {
                 self.remove(&path);
@@ -1813,7 +2047,9 @@ impl BackendStateFileWatching {
 
         if self.watching.contains_key(&path) {
             paths.push(path.clone());
-        } else if let Some(parent) = path.parent() && self.watching.contains_key(parent) {
+        } else if let Some(parent) = path.parent()
+            && self.watching.contains_key(parent)
+        {
             paths.push(path.clone());
         }
 
@@ -1821,13 +2057,17 @@ impl BackendStateFileWatching {
             for link in links {
                 if self.watching.contains_key(link) {
                     paths.push(link.clone());
-                } else if let Some(link_parent) = link.parent() && self.watching.contains_key(link_parent) {
+                } else if let Some(link_parent) = link.parent()
+                    && self.watching.contains_key(link_parent)
+                {
                     paths.push(link.clone());
                 }
             }
         }
 
-        if let Some(parent) = path.parent() && let Some(filename) = path.file_name() {
+        if let Some(parent) = path.parent()
+            && let Some(filename) = path.file_name()
+        {
             if let Some(links) = self.symlink_src_to_links.get(parent) {
                 for link_parent in links {
                     let child_link: Arc<Path> = link_parent.join(filename).into();
@@ -1865,35 +2105,9 @@ pub enum LoginError {
 pub struct PrelaunchModCopy {
     path: PathBuf,
     source: PrelaunchModCopySource,
-    /// Whether this copy comes from a modpack (and is therefore only needed while the game is running)
-    from_modpack: bool,
-}
-
-/// Collects all files inside the given directory, relative to the base directory
-fn collect_relative_files(directory: &Path, base: &Path, files: &mut FxHashSet<PathBuf>) {
-    let Ok(read_dir) = std::fs::read_dir(directory) else {
-        return;
-    };
-
-    for entry in read_dir {
-        let Ok(entry) = entry else {
-            continue;
-        };
-
-        let path = entry.path();
-        if path.is_dir() {
-            collect_relative_files(&path, base, files);
-        } else if let Ok(relative) = path.strip_prefix(base) {
-            files.insert(relative.to_path_buf());
-        }
-    }
 }
 
 enum PrelaunchModCopySource {
-    FromContentLibrary {
-        hash: [u8; 20]
-    },
-    FromBytes {
-        bytes: Arc<[u8]>,
-    }
+    FromContentLibrary { hash: [u8; 20] },
+    FromBytes { bytes: Arc<[u8]> },
 }

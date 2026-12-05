@@ -1,13 +1,29 @@
 use std::{cmp::Ordering, collections::HashMap, io::Write, path::{Path, PathBuf}, sync::Arc, time::Duration};
 
-use bridge::instance::InstanceContentSummary;
+use bridge::{
+    handle::BackendHandle,
+    instance::{ContentFolder, InstanceContentSummary, InstanceID},
+    message::MessageToBackend,
+};
 use gpui::{App, BorrowAppContext, SharedString, Task};
 use rand::RngCore;
 use rustc_hash::FxHashSet;
-use schema::{curseforge::CurseforgeClassId, modrinth::ModrinthProjectType, quickplay::QuickplayPreset};
+use schema::{
+    content_label::{GlobalContentLabel, HexColor},
+    curseforge::CurseforgeClassId,
+    modrinth::ModrinthProjectType,
+    quickplay::QuickplayPreset,
+};
 use serde::{Deserialize, Serialize};
 
-use crate::{component::named_dropdown::{DropdownName, NamedDropdownItem}, pages::instance::instance_page::InstanceSubpageType, ui::PageType};
+use crate::{
+    component::{
+        background_effect::{BackgroundEffect, EffectQuality},
+        named_dropdown::{DropdownName, NamedDropdownItem},
+    },
+    pages::instance::instance_page::InstanceSubpageType,
+    ui::PageType,
+};
 
 struct InterfaceConfigHolder {
     config: InterfaceConfig,
@@ -23,11 +39,23 @@ pub struct InterfaceConfig {
     pub language: t::Language,
 
     // Theme
-    #[serde(default, skip_serializing_if = "schema::skip_if_none", deserialize_with = "schema::try_deserialize")]
+    #[serde(
+        default,
+        skip_serializing_if = "schema::skip_if_none",
+        deserialize_with = "schema::try_deserialize"
+    )]
     pub active_theme: Option<SharedString>,
-    #[serde(default, skip_serializing_if = "schema::skip_if_none", deserialize_with = "schema::try_deserialize")]
+    #[serde(
+        default,
+        skip_serializing_if = "schema::skip_if_none",
+        deserialize_with = "schema::try_deserialize"
+    )]
     pub font_family: Option<SharedString>,
-    #[serde(default, skip_serializing_if = "schema::skip_if_none", deserialize_with = "schema::try_deserialize")]
+    #[serde(
+        default,
+        skip_serializing_if = "schema::skip_if_none",
+        deserialize_with = "schema::try_deserialize"
+    )]
     pub font_size: Option<i32>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty", deserialize_with = "schema::try_deserialize")]
     pub theme_color_overrides: HashMap<String, [u8; 4]>,
@@ -35,6 +63,10 @@ pub struct InterfaceConfig {
     // Window state
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub main_window_bounds: WindowBounds,
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub settings_separate_window: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub game_output_window_bounds: WindowBounds,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub main_page: PageType,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -54,11 +86,16 @@ pub struct InterfaceConfig {
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub quick_delete_instance: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub quick_delete_skins: bool,
     pub preferred_add_content_source: PreferredAddContentSource,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_mods_sort_key: InstanceContentSortKey,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_mods_sort_enabled_first: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_plugins_sort_key: InstanceContentSortKey,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_plugins_sort_enabled_first: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_resourcepacks_sort_key: InstanceContentSortKey,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -68,21 +105,49 @@ pub struct InterfaceConfig {
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_shaders_sort_enabled_first: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
-    pub server_content_sort_key: ServerContentSortKey,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
-    pub server_content_enabled_first: bool,
+    pub instance_datapacks_sort_key: InstanceContentSortKey,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_datapacks_sort_enabled_first: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_mods_display: ContentListDisplay,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_plugins_display: ContentListDisplay,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_resourcepacks_display: ContentListDisplay,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_shaders_display: ContentListDisplay,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_datapacks_display: ContentListDisplay,
+    /// The categories offered when labelling content, shared by every instance and server.
+    /// Local assignments live in auxiliary files; shared defaults live in global_content_labels.
+    #[serde(
+        default = "default_content_categories",
+        deserialize_with = "deserialize_content_categories"
+    )]
+    pub content_categories: Vec<ContentCategory>,
+    #[serde(default, deserialize_with = "deserialize_global_content_labels")]
+    pub global_content_labels: Vec<GlobalContentLabel>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub show_snapshots_in_create_instance: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
-    pub instances_view_mode: InstancesViewMode,
+    pub instances_view_mode: ViewMode,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub servers_view_mode: ViewMode,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_group_order: Vec<Arc<str>>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_groups_closed: FxHashSet<SharedString>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
-    pub instance_subpage: InstanceSubpageType,
+    pub server_group_order: Vec<Arc<str>>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
-    pub server_subpage: crate::pages::server_instance::page::ServerSubpageType,
+    pub server_groups_closed: FxHashSet<SharedString>,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_card_order: Vec<SharedString>,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub server_card_order: Vec<SharedString>,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_subpage: InstanceSubpageType,
 
     // Content
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
@@ -93,11 +158,19 @@ pub struct InterfaceConfig {
     /// After the user confirms once, subsequent sessions skip the picker.
     #[serde(default, skip_serializing_if = "schema::skip_if_none", deserialize_with = "schema::try_deserialize")]
     pub manual_curseforge_downloads_dir: Option<PathBuf>,
-    #[serde(default, deserialize_with = "schema::try_deserialize")]
-    pub content_filter_version: bool,
-    #[serde(default = "default_modrinth_project_type", deserialize_with = "schema::try_deserialize")]
+    /// Whether browsing content for an instance starts out narrowed to the instance's own Minecraft
+    /// version. Replaces `content_filter_version`, which was off by default.
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub content_filter_instance_version: bool,
+    #[serde(
+        default = "default_modrinth_project_type",
+        deserialize_with = "schema::try_deserialize"
+    )]
     pub modrinth_page_project_type: ModrinthProjectType,
-    #[serde(default = "default_curseforge_class_id", deserialize_with = "schema::try_deserialize")]
+    #[serde(
+        default = "default_curseforge_class_id",
+        deserialize_with = "schema::try_deserialize"
+    )]
     pub curseforge_page_class_id: CurseforgeClassId,
 
     // Window options
@@ -105,6 +178,8 @@ pub struct InterfaceConfig {
     pub hide_main_window_on_launch: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub live_game_output_display: LiveGameOutputDisplay,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub reuse_game_output_window: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub quit_on_main_closed: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -127,12 +202,63 @@ pub struct InterfaceConfig {
     pub skin_list_show_3d: bool,
     #[serde(default = "default_zoom", deserialize_with = "schema::try_deserialize")]
     pub player_model_zoom: i32,
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub player_model_animate: bool,
 
     // Quickplay
+    /// The preset the old quickplay page last had picked. Only read to tell which preset the old
+    /// hidden quickplay instance holds when it is carried over into the preset instances.
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub quickplay_preset: QuickplayPreset,
-    #[serde(default, skip_serializing_if = "schema::skip_if_none", deserialize_with = "schema::try_deserialize")]
-    pub quickplay_minecraft_version: Option<SharedString>,
+    /// Whether the Vanilla, Performance and Expanded instances have been set up. They are only
+    /// ever set up once, so deleting them sticks.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub created_preset_instances: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub background_effect: BackgroundEffect,
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub background_animated: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub background_quality: EffectQuality,
+    /// An image shown behind the quickplay page in place of the effect's own backdrop.
+    #[serde(
+        default,
+        skip_serializing_if = "schema::skip_if_none",
+        deserialize_with = "schema::try_deserialize"
+    )]
+    pub custom_background: Option<Arc<Path>>,
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub skin_animation: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub snow_effect: bool,
+
+    // Groups as they were stored before upstream moved group membership onto the instance itself.
+    // Kept only so `migrate_instance_groups` can carry them over, and cleared once it has.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "schema::try_deserialize"
+    )]
+    pub instance_groups: Vec<LegacyInstanceGroup>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "schema::try_deserialize"
+    )]
+    pub instance_group_assignments: Vec<(InstanceID, u64)>,
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "schema::try_deserialize"
+    )]
+    pub migrated_instance_group_order: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LegacyInstanceGroup {
+    pub id: u64,
+    pub name: String,
+    pub collapsed: bool,
 }
 
 pub const DEFAULT_THEME: &'static str = "Default Dark";
@@ -145,6 +271,26 @@ pub const DEFAULT_FONT: &'static str = "Inter 24pt";
 pub const DEFAULT_FONT_SIZE: i32 = 16;
 
 impl InterfaceConfig {
+    pub fn content_list_display(&self, folder: ContentFolder) -> ContentListDisplay {
+        match folder {
+            ContentFolder::Mods => self.instance_mods_display,
+            ContentFolder::ResourcePacks => self.instance_resourcepacks_display,
+            ContentFolder::Shaders => self.instance_shaders_display,
+            ContentFolder::Plugins => self.instance_plugins_display,
+            ContentFolder::Datapacks => self.instance_datapacks_display,
+        }
+    }
+
+    pub fn content_list_display_mut(&mut self, folder: ContentFolder) -> &mut ContentListDisplay {
+        match folder {
+            ContentFolder::Mods => &mut self.instance_mods_display,
+            ContentFolder::ResourcePacks => &mut self.instance_resourcepacks_display,
+            ContentFolder::Shaders => &mut self.instance_shaders_display,
+            ContentFolder::Plugins => &mut self.instance_plugins_display,
+            ContentFolder::Datapacks => &mut self.instance_datapacks_display,
+        }
+    }
+
     pub fn set_active_theme(&mut self, theme: SharedString) {
         if theme == DEFAULT_THEME {
             self.active_theme = None;
@@ -210,35 +356,6 @@ pub enum LiveGameOutputDisplay {
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, strum::EnumIter)]
 #[serde(rename_all = "lowercase")]
-pub enum ServerContentSortKey {
-    #[default]
-    Filename,
-    FileSize,
-}
-
-impl ServerContentSortKey {
-    pub fn name(self) -> DropdownName {
-        match self {
-            ServerContentSortKey::Filename => DropdownName::translated(t::instance::content::sort_key::filename),
-            ServerContentSortKey::FileSize => DropdownName::translated(t::instance::content::sort_key::filesize),
-        }
-    }
-
-    pub fn items() -> Vec<NamedDropdownItem<Self>> {
-        use strum::IntoEnumIterator;
-        Self::iter().map(|key| NamedDropdownItem { name: key.name(), item: key }).collect()
-    }
-
-    pub fn compare(self, a: &bridge::server::ServerContentSummary, b: &bridge::server::ServerContentSummary) -> std::cmp::Ordering {
-        match self {
-            ServerContentSortKey::Filename => a.filename.cmp(&b.filename),
-            ServerContentSortKey::FileSize => b.size_bytes.cmp(&a.size_bytes),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, strum::EnumIter)]
-#[serde(rename_all = "lowercase")]
 pub enum InstanceContentSortKey {
     #[default]
     Name,
@@ -246,6 +363,8 @@ pub enum InstanceContentSortKey {
     Filename,
     ModifiedTime,
     FileSize,
+    /// Grouped by the category the user filed each item under.
+    Category,
 }
 
 impl InstanceContentSortKey {
@@ -254,21 +373,44 @@ impl InstanceContentSortKey {
             InstanceContentSortKey::Name => DropdownName::translated(t::instance::content::sort_key::name),
             InstanceContentSortKey::ModId => DropdownName::translated(t::instance::content::sort_key::mod_id),
             InstanceContentSortKey::Filename => DropdownName::translated(t::instance::content::sort_key::filename),
-            InstanceContentSortKey::ModifiedTime => DropdownName::translated(t::instance::content::sort_key::modified_time),
+            InstanceContentSortKey::ModifiedTime => {
+                DropdownName::translated(t::instance::content::sort_key::modified_time)
+            },
             InstanceContentSortKey::FileSize => DropdownName::translated(t::instance::content::sort_key::filesize),
+            InstanceContentSortKey::Category => DropdownName::translated(t::instance::content::sort_key::category),
         }
     }
 
     pub fn compare(self, a: &InstanceContentSummary, b: &InstanceContentSummary) -> Ordering {
         match self {
             InstanceContentSortKey::Name => {
-                let name_a = a.content_summary.name.as_deref().or(a.content_summary.id.as_deref()).unwrap_or(&*a.filename);
-                let name_b = b.content_summary.name.as_deref().or(b.content_summary.id.as_deref()).unwrap_or(&*b.filename);
+                let name_a = a
+                    .content_summary
+                    .name
+                    .as_deref()
+                    .or(a.content_summary.id.as_deref())
+                    .unwrap_or(&*a.filename);
+                let name_b = b
+                    .content_summary
+                    .name
+                    .as_deref()
+                    .or(b.content_summary.id.as_deref())
+                    .unwrap_or(&*b.filename);
                 lexical_sort::natural_lexical_cmp(name_a, name_b)
             },
             InstanceContentSortKey::ModId => {
-                let name_a = a.content_summary.id.as_deref().or(a.content_summary.name.as_deref()).unwrap_or(&*a.filename);
-                let name_b = b.content_summary.id.as_deref().or(b.content_summary.name.as_deref()).unwrap_or(&*b.filename);
+                let name_a = a
+                    .content_summary
+                    .id
+                    .as_deref()
+                    .or(a.content_summary.name.as_deref())
+                    .unwrap_or(&*a.filename);
+                let name_b = b
+                    .content_summary
+                    .id
+                    .as_deref()
+                    .or(b.content_summary.name.as_deref())
+                    .unwrap_or(&*b.filename);
                 lexical_sort::natural_lexical_cmp(name_a, name_b)
             },
             InstanceContentSortKey::Filename => {
@@ -276,14 +418,128 @@ impl InstanceContentSortKey {
                 let name_b = &*b.filename;
                 lexical_sort::natural_lexical_cmp(name_a, name_b)
             },
-            InstanceContentSortKey::ModifiedTime => {
-                a.modified_unix_ms.cmp(&b.modified_unix_ms).reverse()
-            },
-            InstanceContentSortKey::FileSize => {
-                a.content_summary.filesize.unwrap_or(0).cmp(&b.content_summary.filesize.unwrap_or(0)).reverse()
-            },
+            InstanceContentSortKey::ModifiedTime => a.modified_unix_ms.cmp(&b.modified_unix_ms).reverse(),
+            InstanceContentSortKey::FileSize => a
+                .content_summary
+                .filesize
+                .unwrap_or(0)
+                .cmp(&b.content_summary.filesize.unwrap_or(0))
+                .reverse(),
+            InstanceContentSortKey::Category => crate::component::content_label::compare_categories(
+                a.label.category.as_deref(),
+                b.label.category.as_deref(),
+            ),
         }
     }
+}
+
+/// How rows are laid out in a mod, resource pack, shader or plugin list.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, strum::EnumIter)]
+#[serde(rename_all = "lowercase")]
+pub enum ContentListViewMode {
+    /// Icon, name, version, authors and filename.
+    #[default]
+    Standard,
+    /// One line per item: the toggle, the filename and the item's buttons.
+    Compact,
+}
+
+impl ContentListViewMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            ContentListViewMode::Standard => t::instance::content::view::standard(),
+            ContentListViewMode::Compact => t::instance::content::view::compact(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct ContentListDisplay {
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub view_mode: ContentListViewMode,
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub show_icons: bool,
+}
+
+impl Default for ContentListDisplay {
+    fn default() -> Self {
+        Self {
+            view_mode: ContentListViewMode::Standard,
+            show_icons: true,
+        }
+    }
+}
+
+impl ContentListDisplay {
+    pub fn is_compact(self) -> bool {
+        self.view_mode == ContentListViewMode::Compact
+    }
+
+    /// Compact rows never have icons, whatever `show_icons` says.
+    pub fn icons_visible(self) -> bool {
+        !self.is_compact() && self.show_icons
+    }
+}
+
+/// A category content can be put in.
+///
+/// The built-in ones are Modrinth categories, so they take their translated name and icon from
+/// there; any other id is a name the user made up.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContentCategory {
+    pub id: Arc<str>,
+    #[serde(
+        default,
+        skip_serializing_if = "schema::skip_if_none",
+        deserialize_with = "schema::try_deserialize"
+    )]
+    pub color: Option<HexColor>,
+}
+
+/// Not a Modrinth category, but given a translated name all the same.
+pub const OTHER_CONTENT_CATEGORY: &str = "other";
+
+pub fn default_content_categories() -> Vec<ContentCategory> {
+    [
+        ("library", Some(0x64748b)),
+        ("worldgen", Some(0x22c55e)),
+        ("combat", Some(0xef4444)),
+        ("optimization", Some(0xeab308)),
+        ("utility", Some(0x3b82f6)),
+        ("game-mechanics", Some(0xa855f7)),
+        (OTHER_CONTENT_CATEGORY, None),
+    ]
+    .into_iter()
+    .map(|(id, color)| ContentCategory {
+        id: id.into(),
+        color: color.map(HexColor::new),
+    })
+    .collect()
+}
+
+/// Drops entries that don't parse instead of every category, and only falls back to the defaults
+/// when there's no list at all, so a user who deleted every category keeps it that way.
+fn deserialize_content_categories<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<ContentCategory>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Some(entries) = value.as_array() else {
+        return Ok(default_content_categories());
+    };
+    Ok(entries.iter().filter_map(|entry| ContentCategory::deserialize(entry).ok()).collect())
+}
+
+fn deserialize_global_content_labels<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<GlobalContentLabel>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| GlobalContentLabel::deserialize(entry).ok())
+        .filter(|rule| !rule.keys.is_empty() && rule.keys.iter().all(|key| !key.trim().is_empty()))
+        .collect())
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
@@ -316,6 +572,8 @@ impl Default for InterfaceConfig {
             font_size: None,
             theme_color_overrides: HashMap::new(),
             main_window_bounds: Default::default(),
+            settings_separate_window: true,
+            game_output_window_bounds: Default::default(),
             main_page: Default::default(),
             page_path: Default::default(),
             sidebar_width: Default::default(),
@@ -323,23 +581,34 @@ impl Default for InterfaceConfig {
             show_quickplay_page: true,
             quick_delete_mods: Default::default(),
             quick_delete_instance: Default::default(),
+            quick_delete_skins: Default::default(),
             preferred_add_content_source: Default::default(),
             instance_mods_sort_key: Default::default(),
             instance_mods_sort_enabled_first: Default::default(),
+            instance_plugins_sort_key: Default::default(),
+            instance_plugins_sort_enabled_first: Default::default(),
             instance_resourcepacks_sort_key: Default::default(),
             instance_resourcepacks_sort_enabled_first: Default::default(),
             instance_shaders_sort_key: Default::default(),
             instance_shaders_sort_enabled_first: Default::default(),
-            server_content_sort_key: Default::default(),
-            server_content_enabled_first: true,
+            instance_datapacks_sort_key: Default::default(),
+            instance_datapacks_sort_enabled_first: Default::default(),
+            instance_mods_display: Default::default(),
+            instance_plugins_display: Default::default(),
+            instance_resourcepacks_display: Default::default(),
+            instance_shaders_display: Default::default(),
+            instance_datapacks_display: Default::default(),
+            content_categories: default_content_categories(),
+            global_content_labels: Vec::new(),
             content_install_latest: true,
             close_download_tab: true,
             manual_curseforge_downloads_dir: None,
-            content_filter_version: Default::default(),
+            content_filter_instance_version: true,
             modrinth_page_project_type: default_modrinth_project_type(),
             curseforge_page_class_id: default_curseforge_class_id(),
             hide_main_window_on_launch: false,
             live_game_output_display: LiveGameOutputDisplay::default(),
+            reuse_game_output_window: false,
             quit_on_main_closed: false,
             use_os_titlebar: false,
             hide_server_addresses: false,
@@ -347,16 +616,30 @@ impl Default for InterfaceConfig {
             hide_skins: false,
             show_snapshots_in_create_instance: Default::default(),
             instances_view_mode: Default::default(),
+            servers_view_mode: Default::default(),
             instance_group_order: Vec::new(),
             instance_groups_closed: Default::default(),
+            server_group_order: Vec::new(),
+            server_groups_closed: Default::default(),
+            instance_card_order: Vec::new(),
+            server_card_order: Vec::new(),
             instance_subpage: Default::default(),
-            server_subpage: Default::default(),
             collapse_capes_in_skins_page: false,
             skin_list_sort_desc: false,
             skin_list_show_3d: true,
+            instance_groups: Default::default(),
+            migrated_instance_group_order: false,
+            instance_group_assignments: Default::default(),
             player_model_zoom: default_zoom(),
+            player_model_animate: true,
             quickplay_preset: QuickplayPreset::Vanilla,
-            quickplay_minecraft_version: None,
+            created_preset_instances: false,
+            background_effect: BackgroundEffect::default(),
+            background_animated: true,
+            background_quality: EffectQuality::default(),
+            custom_background: None,
+            skin_animation: true,
+            snow_effect: false,
         }
     }
 }
@@ -388,17 +671,17 @@ pub enum WindowBounds {
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, strum::EnumIter)]
 #[serde(rename_all = "lowercase")]
-pub enum InstancesViewMode {
+pub enum ViewMode {
     #[default]
     Cards,
     List,
 }
 
-impl InstancesViewMode {
+impl ViewMode {
     pub fn name(self) -> DropdownName {
         match self {
-            InstancesViewMode::Cards => DropdownName::translated(t::common::layout::cards),
-            InstancesViewMode::List => DropdownName::translated(t::common::layout::list),
+            ViewMode::Cards => DropdownName::translated(t::common::layout::cards),
+            ViewMode::List => DropdownName::translated(t::common::layout::list),
         }
     }
 }
@@ -448,7 +731,7 @@ impl InterfaceConfigHolder {
     }
 }
 
-pub(crate) fn try_read_json<T: std::fmt::Debug + Default + for <'de> Deserialize<'de>>(path: &Path) -> T {
+pub(crate) fn try_read_json<T: std::fmt::Debug + Default + for<'de> Deserialize<'de>>(path: &Path) -> T {
     let Ok(data) = std::fs::read(path) else {
         return T::default();
     };
@@ -478,4 +761,192 @@ pub(crate) fn write_safe(path: &Path, content: &[u8]) -> std::io::Result<()> {
     }
 
     Ok(())
+}
+
+/// Carries groups created before upstream moved group membership onto the instance itself.
+///
+/// The old layout kept the group list in `interface.json` plus a list of `(InstanceID, group id)`
+/// assignments. Ordering and collapsed state still live in the interface config, so they move
+/// across immediately; group membership now lives on the instance and has to go through the
+/// backend.
+///
+/// `InstanceID` is a runtime slab index, so an assignment can only be applied once that instance
+/// has actually loaded, and instances arrive one at a time. Each assignment is therefore applied
+/// and dropped as its instance shows up, and the legacy group list is only cleared once every
+/// assignment has been consumed — clearing it up front would strip the groups off every instance
+/// that had not loaded yet.
+pub fn migrate_instance_group(instance_id: InstanceID, backend_handle: &BackendHandle, cx: &mut App) {
+    if InterfaceConfig::get(cx).instance_groups.is_empty() {
+        return;
+    }
+
+    let config = InterfaceConfig::get_mut(cx);
+
+    // Ordering and collapsed state don't depend on any instance, so they only need doing once
+    if !config.migrated_instance_group_order {
+        let legacy_groups = config.instance_groups.clone();
+        for group in &legacy_groups {
+            let name = Arc::<str>::from(group.name.as_str());
+            if !config.instance_group_order.iter().any(|existing| *existing == name) {
+                config.instance_group_order.push(name);
+            }
+            if group.collapsed {
+                config.instance_groups_closed.insert(SharedString::from(group.name.clone()));
+            }
+        }
+        config.migrated_instance_group_order = true;
+        log::info!("Migrated {} legacy instance groups", legacy_groups.len());
+    }
+
+    let Some(position) = config.instance_group_assignments.iter().position(|(id, _)| *id == instance_id) else {
+        return;
+    };
+    let (_, group_id) = config.instance_group_assignments.remove(position);
+    let group = config
+        .instance_groups
+        .iter()
+        .find(|group| group.id == group_id)
+        .map(|group| group.name.clone());
+
+    if config.instance_group_assignments.is_empty() {
+        config.instance_groups.clear();
+    }
+
+    InterfaceConfig::force_save(cx);
+
+    if let Some(group) = group {
+        backend_handle.send(MessageToBackend::MoveInstanceToGroup {
+            instance_id,
+            group: group.as_str().into(),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_from_before_content_labels_gets_the_defaults() {
+        let config: InterfaceConfig =
+            serde_json::from_str(r#"{"preferred_add_content_source":"modrinth","instance_mods_sort_key":"filename"}"#)
+                .unwrap();
+
+        for folder in [
+            ContentFolder::Mods,
+            ContentFolder::ResourcePacks,
+            ContentFolder::Shaders,
+            ContentFolder::Plugins,
+        ] {
+            let display = config.content_list_display(folder);
+            assert_eq!(display.view_mode, ContentListViewMode::Standard);
+            assert!(display.show_icons);
+            assert!(display.icons_visible());
+        }
+        assert_eq!(config.content_categories, default_content_categories());
+        assert!(config.global_content_labels.is_empty());
+    }
+
+    #[test]
+    fn global_content_labels_round_trip_without_changing_local_preferences() {
+        let config: InterfaceConfig = serde_json::from_str(
+            r##"{
+            "preferred_add_content_source":"modrinth",
+            "instance_mods_display":{"view_mode":"compact","show_icons":false},
+            "global_content_labels":[
+                {"keys":["mods:id:sodium"],"name":"Sodium","label":{"category":"optimization","color":"#123abc"}}
+            ]
+        }"##,
+        )
+        .unwrap();
+        assert_eq!(config.global_content_labels[0].label.category.as_deref(), Some("optimization"));
+        let restored: InterfaceConfig = serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(restored.global_content_labels, config.global_content_labels);
+        assert_eq!(restored.instance_mods_display, config.instance_mods_display);
+    }
+
+    #[test]
+    fn corrupt_global_rules_do_not_discard_other_rules_or_settings() {
+        let config: InterfaceConfig = serde_json::from_str(
+            r#"{
+            "preferred_add_content_source":"modrinth",
+            "settings_separate_window":false,
+            "global_content_labels":[42, {"keys":[],"name":"Invalid","label":{}},
+                {"keys":["plugins:id:allium"],"name":"Allium","label":{"category":"utility"}}]
+        }"#,
+        )
+        .unwrap();
+        assert!(!config.settings_separate_window);
+        assert_eq!(config.global_content_labels.len(), 1);
+        assert_eq!(&*config.global_content_labels[0].name, "Allium");
+    }
+
+    #[test]
+    fn browsing_starts_on_the_instance_version_even_if_the_old_toggle_was_off() {
+        let config: InterfaceConfig =
+            serde_json::from_str(r#"{"preferred_add_content_source":"modrinth","content_filter_version":false}"#)
+                .unwrap();
+        assert!(config.content_filter_instance_version);
+
+        let config: InterfaceConfig = serde_json::from_str(
+            r#"{"preferred_add_content_source":"modrinth","content_filter_instance_version":false}"#,
+        )
+        .unwrap();
+        assert!(!config.content_filter_instance_version);
+    }
+
+    #[test]
+    fn display_is_kept_per_list() {
+        let mut config: InterfaceConfig = serde_json::from_str(r#"{"preferred_add_content_source":"file"}"#).unwrap();
+        config.content_list_display_mut(ContentFolder::Plugins).view_mode = ContentListViewMode::Compact;
+        config.content_list_display_mut(ContentFolder::ResourcePacks).show_icons = false;
+
+        let config: InterfaceConfig = serde_json::from_slice(&serde_json::to_vec(&config).unwrap()).unwrap();
+        assert!(config.content_list_display(ContentFolder::Plugins).is_compact());
+        assert!(!config.content_list_display(ContentFolder::Mods).is_compact());
+        assert!(!config.content_list_display(ContentFolder::ResourcePacks).icons_visible());
+        assert!(config.content_list_display(ContentFolder::Mods).icons_visible());
+    }
+
+    #[test]
+    fn compact_rows_never_show_icons() {
+        let display = ContentListDisplay {
+            view_mode: ContentListViewMode::Compact,
+            show_icons: true,
+        };
+        assert!(!display.icons_visible());
+    }
+
+    #[test]
+    fn bad_category_entries_are_dropped_alone() {
+        let config: InterfaceConfig = serde_json::from_str(
+            r##"{"preferred_add_content_source":"modrinth","content_categories":[
+                {"id":"library","color":"#64748b"},{"color":"#ffffff"},{"id":"QoL","color":"nonsense"},7]}"##,
+        )
+        .unwrap();
+        assert_eq!(
+            config.content_categories,
+            vec![
+                ContentCategory {
+                    id: "library".into(),
+                    color: Some(HexColor::new(0x64748b)),
+                },
+                ContentCategory {
+                    id: "QoL".into(),
+                    color: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn deleting_every_category_sticks() {
+        let config: InterfaceConfig =
+            serde_json::from_str(r#"{"preferred_add_content_source":"modrinth","content_categories":[]}"#).unwrap();
+        assert!(config.content_categories.is_empty());
+
+        let config: InterfaceConfig =
+            serde_json::from_str(r#"{"preferred_add_content_source":"modrinth","content_categories":"what"}"#).unwrap();
+        assert_eq!(config.content_categories, default_content_categories());
+    }
 }

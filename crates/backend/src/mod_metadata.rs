@@ -1,17 +1,31 @@
 use std::{
-    ffi::OsStr, hash::Hash, io::{BufRead, Cursor, Read, Write}, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}}
+    ffi::OsStr,
+    hash::Hash,
+    io::{BufRead, Cursor, Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, SystemTime},
 };
 
-use bridge::{instance::{ContentSummary, ContentType, ContentUpdateStatus, ModpackFile, ModpackFilePath, ModpackFileSource, UNKNOWN_CONTENT_SUMMARY}, safe_path::SafePath};
+use bridge::{
+    instance::{
+        ContentSummary, ContentType, ContentUpdateStatus, ModpackFile, ModpackFilePath, ModpackFileSource,
+        UNKNOWN_CONTENT_SUMMARY,
+    },
+    safe_path::SafePath,
+};
 use image::{DynamicImage, GenericImageView, imageops::FilterType};
 use indexmap::IndexMap;
-use parking_lot::{RwLock, RwLockReadGuard};
+use parking_lot::{Mutex, RwLock, RwLockReadGuard};
 use rayon::iter::{IntoParallelRefIterator, ParallelExtend, ParallelIterator};
 use rc_zip_sync::EntryHandle;
 use rustc_hash::{FxHashMap, FxHashSet};
 use schema::{content::ContentSource, curseforge::{CachedCurseforgeFileInfo, CurseforgeFile, CurseforgeModpackManifestJson}, fabric_mod::{FabricModJson, Icon, Person, QuiltModJson}, forge_mod::{JarJarMetadata, McModInfo, ModsToml}, loader::Loader, modrinth::{ModrinthFile, ModrinthSideRequirement}, mrpack::ModrinthIndexJson, resourcepack::PackMcmeta, unique_bytes::UniqueBytes};
 use serde::{Deserialize, Serialize};
-use serde_with::{serde_as, DeserializeAs};
+use serde_with::{DeserializeAs, serde_as};
 use sha1::{Digest, Sha1};
 use ustr::Ustr;
 
@@ -28,7 +42,7 @@ pub enum ContentUpdateAction {
     Curseforge {
         file: CurseforgeFile,
         project_id: u32,
-    }
+    },
 }
 
 impl ContentUpdateAction {
@@ -55,7 +69,9 @@ enum ZipMetadataFile {
     JavaManifest,
     PackMcmeta,
     ModrinthIndexJson,
-    ManifestJson, // CurseForge modpack
+    ManifestJson,   // CurseForge modpack
+    PaperPluginYml, // Paper plugin
+    PluginYml,      // Bukkit/Spigot/Paper plugin
 }
 
 impl ZipMetadataFile {
@@ -64,8 +80,13 @@ impl ZipMetadataFile {
             ZipMetadataFile::McModInfo => 1, // If a legacy forge mod manifest is present, that's probably the one we want
             ZipMetadataFile::FabricModJson => 0,
             ZipMetadataFile::QuiltModJson => -1, // Prefer fabric.mod.json when a Quilt mod includes both
-            ZipMetadataFile::JarJar => -1, // Fallback
-            ZipMetadataFile::JavaManifest => -2,  // Fallback
+            ZipMetadataFile::JarJar => -1,   // Fallback
+            // Below the mod descriptors: a jar that is both a Fabric mod and a plugin has to stay a
+            // mod, or installing it into a modded client would put it in `plugins/`. A jar with
+            // both plugin descriptors also runs on Spigot, so `plugin.yml` wins.
+            ZipMetadataFile::PluginYml => -2,
+            ZipMetadataFile::PaperPluginYml => -3,
+            ZipMetadataFile::JavaManifest => -4, // Fallback
             _ => 0,
         };
 
@@ -88,6 +109,7 @@ impl ZipMetadataFile {
             ZipMetadataFile::PackMcmeta => Some(OsStr::new("zip")),
             ZipMetadataFile::ModrinthIndexJson => Some(OsStr::new("mrpack")),
             ZipMetadataFile::ManifestJson => Some(OsStr::new("zip")),
+            ZipMetadataFile::PaperPluginYml | ZipMetadataFile::PluginYml => Some(OsStr::new("jar")),
         }
     }
 
@@ -103,6 +125,8 @@ impl ZipMetadataFile {
             "pack.mcmeta" => Some(ZipMetadataFile::PackMcmeta),
             "modrinth.index.json" => Some(ZipMetadataFile::ModrinthIndexJson),
             "manifest.json" => Some(ZipMetadataFile::ManifestJson),
+            "paper-plugin.yml" => Some(ZipMetadataFile::PaperPluginYml),
+            "plugin.yml" => Some(ZipMetadataFile::PluginYml),
             _ => None,
         }
     }
@@ -122,6 +146,34 @@ pub struct ContentUpdateKey {
     pub version: Ustr,
 }
 
+/// Revalidate cached project icons after this long so icon updates on Modrinth or CurseForge
+/// eventually show up in installed content lists.
+const REMOTE_ICON_MAX_AGE: Duration = Duration::from_secs(6 * 60 * 60);
+
+#[derive(Clone)]
+struct CachedRemoteIcon {
+    bytes: Option<UniqueBytes>,
+    cached_at: Option<SystemTime>,
+    /// True after an explicit invalidation (such as Set Project) so the next fetch also bypasses
+    /// in-memory project metadata caches.
+    force_reload: bool,
+}
+
+impl CachedRemoteIcon {
+    fn is_fresh(&self) -> bool {
+        if self.force_reload || self.bytes.is_none() {
+            return false;
+        }
+        let Some(cached_at) = self.cached_at else {
+            return false;
+        };
+        match SystemTime::now().duration_since(cached_at) {
+            Ok(age) => age < REMOTE_ICON_MAX_AGE,
+            Err(_) => false,
+        }
+    }
+}
+
 pub struct ModMetadataManager {
     content_library_dir: Arc<Path>,
     sources_dir: PathBuf,
@@ -133,6 +185,14 @@ pub struct ModMetadataManager {
     parents_by_missing_curseforge_id: RwLock<FxHashMap<u32, FxHashSet<[u8; 20]>>>,
     curseforge_info_dirty: AtomicBool,
     pub updates: RwLock<FxHashMap<ContentUpdateKey, ContentUpdateAction>>,
+    remote_icons_dir: PathBuf,
+    /// Project icons for content that doesn't ship one, by [`remote_icon_key`].
+    remote_icons: RwLock<FxHashMap<Arc<str>, CachedRemoteIcon>>,
+    /// Hashes looked up on Modrinth and CurseForge this session, so a lookup isn't repeated every
+    /// time a folder reloads
+    identify_attempts: Mutex<FxHashSet<[u8; 20]>>,
+    /// Icons requested this session, by [`remote_icon_key`]
+    remote_icon_attempts: Mutex<FxHashSet<Arc<str>>>,
 }
 
 impl ModMetadataManager {
@@ -140,6 +200,7 @@ impl ModMetadataManager {
         let legacy_sources_json = content_meta_dir.join("sources.json");
         let sources_dir = content_meta_dir.join("sources");
         let cached_curseforge_info_dat = content_meta_dir.join("cached_curseforge_info.dat");
+        let remote_icons_dir = content_meta_dir.join("remote_icons");
 
         let content_sources = if sources_dir.is_dir() {
             ContentSources::load_all(&sources_dir).unwrap_or_default()
@@ -180,14 +241,18 @@ impl ModMetadataManager {
                 cursor.set_position(data_start + data_len as u64);
 
                 // Calculate and compare checksum
-                let all_bytes = &cursor.get_ref()[data_start as usize .. filename_end];
+                let all_bytes = &cursor.get_ref()[data_start as usize..filename_end];
                 let calculated_checksum = crc32fast::hash(all_bytes);
                 if checksum != calculated_checksum {
-                    log::error!("Cached curseforge info checksum failed, expected {:x}, got {:x}", checksum, calculated_checksum);
+                    log::error!(
+                        "Cached curseforge info checksum failed, expected {:x}, got {:x}",
+                        checksum,
+                        calculated_checksum
+                    );
                     continue;
                 }
 
-                let filename_bytes = &cursor.get_ref()[filename_start .. filename_end];
+                let filename_bytes = &cursor.get_ref()[filename_start..filename_end];
                 let Ok(filename_str) = str::from_utf8(filename_bytes) else {
                     continue;
                 };
@@ -212,6 +277,10 @@ impl ModMetadataManager {
             parents_by_missing_curseforge_id: Default::default(),
             curseforge_info_dirty: AtomicBool::new(false),
             updates: Default::default(),
+            remote_icons_dir,
+            remote_icons: Default::default(),
+            identify_attempts: Default::default(),
+            remote_icon_attempts: Default::default(),
         }
     }
 
@@ -240,8 +309,8 @@ impl ModMetadataManager {
                 let bytes = &data[data_start..];
                 let data_len = bytes.len();
                 let checksum = crc32fast::hash(bytes);
-                data[checksum_start..checksum_start+4].copy_from_slice(&u32::to_le_bytes(checksum));
-                data[checksum_start+4..checksum_start+8].copy_from_slice(&u32::to_le_bytes(data_len as u32));
+                data[checksum_start..checksum_start + 4].copy_from_slice(&u32::to_le_bytes(checksum));
+                data[checksum_start + 4..checksum_start + 8].copy_from_slice(&u32::to_le_bytes(data_len as u32));
             }
             _ = crate::fs::write_safe(&self.cached_curseforge_info_dat, &data);
         }
@@ -253,6 +322,138 @@ impl ModMetadataManager {
             return;
         }
         self.content_sources.write().set(&hash, source);
+    }
+
+    /// Returns true the first time a hash is passed in this session, so its project only gets
+    /// looked up once
+    pub fn claim_identify_attempt(&self, hash: [u8; 20]) -> bool {
+        self.identify_attempts.lock().insert(hash)
+    }
+
+    /// Lets a failed lookup be tried again the next time the folder loads
+    pub fn release_identify_attempts(&self, hashes: impl IntoIterator<Item = [u8; 20]>) {
+        let mut attempts = self.identify_attempts.lock();
+        for hash in hashes {
+            attempts.remove(&hash);
+        }
+    }
+
+    /// Whether the content file itself ships an icon, before any remote project icon is applied.
+    pub fn has_embedded_icon(&self, hash: &[u8; 20]) -> bool {
+        self.by_hash
+            .read()
+            .get(hash)
+            .is_some_and(|summary| summary.png_icon.is_some())
+    }
+
+    /// Returns `Some(force_reload)` if the icon for this key is missing or stale and hasn't been
+    /// requested this session.
+    pub fn claim_remote_icon_attempt(&self, key: &Arc<str>) -> Option<bool> {
+        let entry = self.remote_icon_entry(key);
+        if entry.is_fresh() {
+            return None;
+        }
+        self.remote_icon_attempts
+            .lock()
+            .insert(key.clone())
+            .then_some(entry.force_reload)
+    }
+
+    pub fn release_remote_icon_attempt(&self, key: &str) {
+        self.remote_icon_attempts.lock().remove(key);
+    }
+
+    /// Marks a project's cached remote icon stale so the next folder load re-fetches it from
+    /// Modrinth or CurseForge while keeping any existing icon visible until the update arrives.
+    pub fn invalidate_remote_icon(&self, source: &ContentSource) {
+        let Some(key) = remote_icon_key(source) else {
+            return;
+        };
+        self.remote_icon_attempts.lock().remove(&key);
+        let mut icons = self.remote_icons.write();
+        if let Some(entry) = icons.get_mut(&key) {
+            entry.cached_at = None;
+            entry.force_reload = true;
+        } else {
+            let path = self.remote_icons_dir.join(format!("{key}.png"));
+            let bytes = std::fs::read(&path).ok().map(UniqueBytes::from);
+            icons.insert(
+                key,
+                CachedRemoteIcon {
+                    bytes,
+                    cached_at: None,
+                    force_reload: true,
+                },
+            );
+        }
+    }
+
+    fn remote_icon_entry(&self, key: &Arc<str>) -> CachedRemoteIcon {
+        if let Some(entry) = self.remote_icons.read().get(key) {
+            return entry.clone();
+        }
+
+        let path = self.remote_icons_dir.join(format!("{key}.png"));
+        let entry = match std::fs::read(&path) {
+            Ok(bytes) => {
+                let cached_at = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok();
+                CachedRemoteIcon {
+                    bytes: Some(UniqueBytes::from(bytes)),
+                    cached_at,
+                    force_reload: false,
+                }
+            },
+            Err(_) => CachedRemoteIcon {
+                bytes: None,
+                cached_at: None,
+                force_reload: false,
+            },
+        };
+        self.remote_icons.write().insert(key.clone(), entry.clone());
+        entry
+    }
+
+    fn remote_icon(&self, key: &Arc<str>) -> Option<UniqueBytes> {
+        self.remote_icon_entry(key).bytes
+    }
+
+    /// Decodes a downloaded project icon and saves it, returning true if the stored icon changed
+    /// (including when no icon was cached before).
+    pub fn store_remote_icon(&self, key: Arc<str>, image_bytes: &[u8]) -> bool {
+        let Some(icon) = load_icon_bytes_as_png(image_bytes) else {
+            return false;
+        };
+
+        _ = crate::fs::write_safe(&self.remote_icons_dir.join(format!("{key}.png")), &icon);
+        let mut icons = self.remote_icons.write();
+        let changed = icons
+            .get(&key)
+            .and_then(|prev| prev.bytes.as_ref())
+            .is_none_or(|prev| prev != &icon);
+        icons.insert(
+            key,
+            CachedRemoteIcon {
+                bytes: Some(icon),
+                cached_at: Some(SystemTime::now()),
+                force_reload: false,
+            },
+        );
+        changed
+    }
+
+    /// Content that doesn't ship an icon gets the icon of the project it came from, once it has
+    /// been downloaded
+    pub fn with_remote_icon(&self, summary: Arc<ContentSummary>, source: &ContentSource) -> Arc<ContentSummary> {
+        if summary.png_icon.is_some() || ContentSummary::is_unknown(&summary) {
+            return summary;
+        }
+        let Some(icon) = remote_icon_key(source).and_then(|key| self.remote_icon(&key)) else {
+            return summary;
+        };
+        Arc::new(ContentSummary {
+            png_icon: Some(icon),
+            ..(*summary).clone()
+        })
     }
 
     pub fn set_cached_curseforge_info(&self, file_id: u32, info: CachedCurseforgeFileInfo) {
@@ -276,7 +477,12 @@ impl ModMetadataManager {
         self.get_file(&mut file, metadata, path.extension())
     }
 
-    pub fn get_file(self: &Arc<Self>, file: &mut std::fs::File, metadata: Option<std::fs::Metadata>, extension: Option<&OsStr>) -> Arc<ContentSummary> {
+    pub fn get_file(
+        self: &Arc<Self>,
+        file: &mut std::fs::File,
+        metadata: Option<std::fs::Metadata>,
+        extension: Option<&OsStr>,
+    ) -> Arc<ContentSummary> {
         let mut hasher = Sha1::new();
         let _ = std::io::copy(file, &mut hasher).ok().unwrap();
         let actual_hash: [u8; 20] = hasher.finalize().into();
@@ -327,7 +533,14 @@ impl ModMetadataManager {
         }
     }
 
-    fn load_mod_summary<R: rc_zip_sync::ReadZip>(self: &Arc<Self>, hash: [u8; 20], filesize: Option<u64>, file: &R, extension: Option<&OsStr>, allow_children: bool) -> Arc<ContentSummary> {
+    fn load_mod_summary<R: rc_zip_sync::ReadZip>(
+        self: &Arc<Self>,
+        hash: [u8; 20],
+        filesize: Option<u64>,
+        file: &R,
+        extension: Option<&OsStr>,
+        allow_children: bool,
+    ) -> Arc<ContentSummary> {
         let Ok(archive) = file.read_zip() else {
             return UNKNOWN_CONTENT_SUMMARY.clone();
         };
@@ -371,12 +584,20 @@ impl ModMetadataManager {
                 ZipMetadataFile::FabricModJson => self.load_fabric_mod(hash, filesize, &archive, file),
                 ZipMetadataFile::QuiltModJson => self.load_quilt_mod(hash, filesize, &archive, file),
                 ZipMetadataFile::ModsToml => self.load_forge_mod(hash, filesize, &archive, file, ContentType::Forge),
-                ZipMetadataFile::NeoforgeModsToml => self.load_forge_mod(hash, filesize, &archive, file, ContentType::NeoForge),
+                ZipMetadataFile::NeoforgeModsToml => {
+                    self.load_forge_mod(hash, filesize, &archive, file, ContentType::NeoForge)
+                },
                 ZipMetadataFile::JarJar => self.load_jarjar(hash, filesize, &archive, file),
                 ZipMetadataFile::JavaManifest => self.load_from_java_manifest(hash, filesize, &archive, file),
                 ZipMetadataFile::PackMcmeta => self.load_from_pack_mcmeta(hash, filesize, &archive, file),
                 ZipMetadataFile::ModrinthIndexJson => self.load_modrinth_modpack(hash, filesize, &archive, file),
                 ZipMetadataFile::ManifestJson => self.load_curseforge_modpack(hash, filesize, &archive, file),
+                ZipMetadataFile::PaperPluginYml => {
+                    self.load_bukkit_plugin(hash, filesize, &archive, file, ContentType::PaperPlugin)
+                },
+                ZipMetadataFile::PluginYml => {
+                    self.load_bukkit_plugin(hash, filesize, &archive, file, ContentType::BukkitPlugin)
+                },
             };
 
             if let Some(summary) = summary {
@@ -394,14 +615,20 @@ impl ModMetadataManager {
                 version_str: "".into(),
                 rich_description: None,
                 png_icon: None,
-                extra: ContentType::ShaderPack
+                extra: ContentType::ShaderPack,
             });
         }
 
         UNKNOWN_CONTENT_SUMMARY.clone()
     }
 
-    fn load_fabric_mod<R: rc_zip_sync::HasCursor>(self: &Arc<Self>, hash: [u8; 20], filesize: Option<u64>, archive: &rc_zip_sync::ArchiveHandle<R>, file: EntryHandle<'_, R>) -> Option<Arc<ContentSummary>> {
+    fn load_fabric_mod<R: rc_zip_sync::HasCursor>(
+        self: &Arc<Self>,
+        hash: [u8; 20],
+        filesize: Option<u64>,
+        archive: &rc_zip_sync::ArchiveHandle<R>,
+        file: EntryHandle<'_, R>,
+    ) -> Option<Arc<ContentSummary>> {
         let mut bytes = file.bytes().ok()?;
 
         // Some mods violate the JSON spec by using raw newline characters inside strings (e.g. BetterGrassify)
@@ -411,9 +638,11 @@ impl ModMetadataManager {
             }
         }
 
-        let fabric_mod_json: FabricModJson = serde_json::from_slice(&bytes).inspect_err(|e| {
-            log::error!("Error parsing fabric.mod.json: {e}");
-        }).ok()?;
+        let fabric_mod_json: FabricModJson = serde_json::from_slice(&bytes)
+            .inspect_err(|e| {
+                log::error!("Error parsing fabric.mod.json: {e}");
+            })
+            .ok()?;
 
         drop(file);
 
@@ -431,11 +660,15 @@ impl ModMetadataManager {
         };
 
         let mut png_icon: Option<UniqueBytes> = None;
-        if let Some(icon) = icon && let Some(icon_file) = archive.by_name(&icon) {
+        if let Some(icon) = icon
+            && let Some(icon_file) = archive.by_name(&icon)
+        {
             png_icon = load_icon(icon_file);
         }
 
-        let authors = if let Some(authors) = fabric_mod_json.authors && let Some(authors) = create_authors_string(&authors) {
+        let authors = if let Some(authors) = fabric_mod_json.authors
+            && let Some(authors) = create_authors_string(&authors)
+        {
             authors.into()
         } else {
             "".into()
@@ -450,7 +683,7 @@ impl ModMetadataManager {
             version_str: create_version_string(&fabric_mod_json.version),
             rich_description: None,
             png_icon,
-            extra: ContentType::Fabric
+            extra: ContentType::Fabric,
         }))
     }
 
@@ -517,12 +750,21 @@ impl ModMetadataManager {
         }))
     }
 
-    fn load_forge_mod<R: rc_zip_sync::HasCursor>(self: &Arc<Self>, hash: [u8; 20], filesize: Option<u64>, archive: &rc_zip_sync::ArchiveHandle<R>, file: EntryHandle<'_, R>, extra: ContentType) -> Option<Arc<ContentSummary>> {
+    fn load_forge_mod<R: rc_zip_sync::HasCursor>(
+        self: &Arc<Self>,
+        hash: [u8; 20],
+        filesize: Option<u64>,
+        archive: &rc_zip_sync::ArchiveHandle<R>,
+        file: EntryHandle<'_, R>,
+        extra: ContentType,
+    ) -> Option<Arc<ContentSummary>> {
         let bytes = file.bytes().ok()?;
 
-        let mods_toml: ModsToml = toml::from_slice(&bytes).inspect_err(|e| {
-            log::error!("Error parsing mods.toml/neoforge.mods.toml: {e}");
-        }).ok()?;
+        let mods_toml: ModsToml = toml::from_slice(&bytes)
+            .inspect_err(|e| {
+                log::error!("Error parsing mods.toml/neoforge.mods.toml: {e}");
+            })
+            .ok()?;
 
         let Some(first) = mods_toml.mods.first() else {
             return None;
@@ -533,7 +775,9 @@ impl ModMetadataManager {
         let name = first.display_name.clone().unwrap_or_else(|| Arc::clone(&first.mod_id));
 
         let mut png_icon: Option<UniqueBytes> = None;
-        if let Some(icon) = &first.logo_file && let Some(icon_file) = archive.by_name(&icon) {
+        if let Some(icon) = &first.logo_file
+            && let Some(icon_file) = archive.by_name(&icon)
+        {
             png_icon = load_icon(icon_file);
         }
 
@@ -570,12 +814,20 @@ impl ModMetadataManager {
         }))
     }
 
-    fn load_legacy_forge_mod<R: rc_zip_sync::HasCursor>(self: &Arc<Self>, hash: [u8; 20], filesize: Option<u64>, archive: &rc_zip_sync::ArchiveHandle<R>, file: EntryHandle<'_, R>) -> Option<Arc<ContentSummary>> {
+    fn load_legacy_forge_mod<R: rc_zip_sync::HasCursor>(
+        self: &Arc<Self>,
+        hash: [u8; 20],
+        filesize: Option<u64>,
+        archive: &rc_zip_sync::ArchiveHandle<R>,
+        file: EntryHandle<'_, R>,
+    ) -> Option<Arc<ContentSummary>> {
         let bytes = file.bytes().ok()?;
 
-        let mc_mod_info: McModInfo = serde_json::from_slice(&bytes).inspect_err(|e| {
-            log::error!("Error parsing mcmod.info: {e}");
-        }).ok()?;
+        let mc_mod_info: McModInfo = serde_json::from_slice(&bytes)
+            .inspect_err(|e| {
+                log::error!("Error parsing mcmod.info: {e}");
+            })
+            .ok()?;
 
         let Some(first) = mc_mod_info.0.first() else {
             return None;
@@ -584,7 +836,9 @@ impl ModMetadataManager {
         drop(file);
 
         let mut png_icon: Option<UniqueBytes> = None;
-        if let Some(icon) = &first.logo_file && let Some(icon_file) = archive.by_name(&icon) {
+        if let Some(icon) = &first.logo_file
+            && let Some(icon_file) = archive.by_name(&icon)
+        {
             png_icon = load_icon(icon_file);
         }
 
@@ -621,10 +875,18 @@ impl ModMetadataManager {
         }))
     }
 
-    fn load_modrinth_modpack<R: rc_zip_sync::HasCursor>(self: &Arc<Self>, hash: [u8; 20], filesize: Option<u64>, archive: &rc_zip_sync::ArchiveHandle<R>, file: EntryHandle<'_, R>) -> Option<Arc<ContentSummary>> {
-        let modrinth_index_json: ModrinthIndexJson = serde_json::from_slice(&file.bytes().ok()?).inspect_err(|e| {
-            log::error!("Error parsing modrinth.index.json: {e}");
-        }).ok()?;
+    fn load_modrinth_modpack<R: rc_zip_sync::HasCursor>(
+        self: &Arc<Self>,
+        hash: [u8; 20],
+        filesize: Option<u64>,
+        archive: &rc_zip_sync::ArchiveHandle<R>,
+        file: EntryHandle<'_, R>,
+    ) -> Option<Arc<ContentSummary>> {
+        let modrinth_index_json: ModrinthIndexJson = serde_json::from_slice(&file.bytes().ok()?)
+            .inspect_err(|e| {
+                log::error!("Error parsing modrinth.index.json: {e}");
+            })
+            .ok()?;
 
         let mut overrides: IndexMap<SafePath, Arc<[u8]>> = IndexMap::new();
 
@@ -652,7 +914,7 @@ impl ModMetadataManager {
                 continue;
             };
             overrides.insert(path, data.into());
-        };
+        }
 
         let mut modpack_files = Vec::new();
         for (mut path, bytes) in overrides {
@@ -672,6 +934,7 @@ impl ModMetadataManager {
                 default_disabled,
                 summary: Some(summary),
                 disabled_third_party_downloads: false,
+                project_id: None,
             });
         }
 
@@ -708,11 +971,13 @@ impl ModMetadataManager {
             let summary = if let Some(cached) = self.by_hash.read().get(&file_hash).cloned() {
                 Some(cached)
             } else {
-                let content_path = crate::fs::create_content_library_path(&self.content_library_dir, file_hash, path.extension());
+                let content_path =
+                    crate::fs::create_content_library_path(&self.content_library_dir, file_hash, path.extension());
 
                 if let Ok(mut file) = std::fs::File::open(&content_path) {
                     let filesize = file.metadata().ok().as_ref().map(std::fs::Metadata::len);
-                    let summary = self.load_mod_summary(file_hash, filesize, &mut file, content_path.extension(), false);
+                    let summary =
+                        self.load_mod_summary(file_hash, filesize, &mut file, content_path.extension(), false);
                     self.put(file_hash, summary.clone());
                     Some(summary)
                 } else {
@@ -721,16 +986,23 @@ impl ModMetadataManager {
                 }
             };
 
+            let project_id = first_download
+                .strip_prefix("https://cdn.modrinth.com/data/")
+                .and_then(|p| p.split('/').next())
+                .filter(|s| !s.is_empty())
+                .map(Arc::from);
+
             Some(ModpackFile {
                 source: ModpackFileSource::DownloadUrl {
                     url: first_download.clone(),
-                    size: download.file_size
+                    size: download.file_size,
                 },
                 path: ModpackFilePath::Path(path),
                 hash: file_hash,
                 summary,
                 default_disabled,
                 disabled_third_party_downloads: false,
+                project_id,
             })
         });
 
@@ -741,7 +1013,9 @@ impl ModMetadataManager {
             png_icon = load_icon(icon);
         }
 
-        let authors = if let Some(authors) = modrinth_index_json.authors && let Some(authors) = create_authors_string(&authors) {
+        let authors = if let Some(authors) = modrinth_index_json.authors
+            && let Some(authors) = create_authors_string(&authors)
+        {
             authors.into()
         } else if let Some(author) = modrinth_index_json.author {
             format!("By {}", author.name()).into()
@@ -761,11 +1035,15 @@ impl ModMetadataManager {
             extra: ContentType::ModrinthModpack {
                 files: modpack_files.into(),
                 dependencies: modrinth_index_json.dependencies,
-            }
+            },
         }))
     }
 
-    fn load_child_content_summary_from_bytes(self: &Arc<Self>, bytes: &[u8], extension: Option<&OsStr>) -> ([u8; 20], Arc<ContentSummary>) {
+    fn load_child_content_summary_from_bytes(
+        self: &Arc<Self>,
+        bytes: &[u8],
+        extension: Option<&OsStr>,
+    ) -> ([u8; 20], Arc<ContentSummary>) {
         let mut hasher = Sha1::new();
         hasher.update(&*bytes);
         let hash = hasher.finalize();
@@ -780,10 +1058,18 @@ impl ModMetadataManager {
         return (hash, summary);
     }
 
-    fn load_curseforge_modpack<R: rc_zip_sync::HasCursor>(self: &Arc<Self>, hash: [u8; 20], filesize: Option<u64>, archive: &rc_zip_sync::ArchiveHandle<R>, file: EntryHandle<'_, R>) -> Option<Arc<ContentSummary>> {
-        let manifest_json: CurseforgeModpackManifestJson = serde_json::from_slice(&file.bytes().ok()?).inspect_err(|e| {
-            log::error!("Error parsing manifest.json: {e}");
-        }).ok()?;
+    fn load_curseforge_modpack<R: rc_zip_sync::HasCursor>(
+        self: &Arc<Self>,
+        hash: [u8; 20],
+        filesize: Option<u64>,
+        archive: &rc_zip_sync::ArchiveHandle<R>,
+        file: EntryHandle<'_, R>,
+    ) -> Option<Arc<ContentSummary>> {
+        let manifest_json: CurseforgeModpackManifestJson = serde_json::from_slice(&file.bytes().ok()?)
+            .inspect_err(|e| {
+                log::error!("Error parsing manifest.json: {e}");
+            })
+            .ok()?;
 
         let mut overrides: IndexMap<SafePath, Arc<[u8]>> = IndexMap::new();
 
@@ -825,6 +1111,7 @@ impl ModMetadataManager {
                 default_disabled,
                 summary: Some(summary),
                 disabled_third_party_downloads: false,
+                project_id: None,
             });
         }
 
@@ -836,7 +1123,11 @@ impl ModMetadataManager {
                 known_files.push((file, cached_info));
             } else {
                 unknown_files.push(file.clone());
-                self.parents_by_missing_curseforge_id.write().entry(file.file_id).or_default().insert(hash);
+                self.parents_by_missing_curseforge_id
+                    .write()
+                    .entry(file.file_id)
+                    .or_default()
+                    .insert(hash);
             }
         }
 
@@ -856,11 +1147,16 @@ impl ModMetadataManager {
             let summary = if let Some(cached) = self.by_hash.read().get(&cached_info.hash).cloned() {
                 Some(cached)
             } else {
-                let content_path = crate::fs::create_content_library_path(&self.content_library_dir, cached_info.hash, filename.extension());
+                let content_path = crate::fs::create_content_library_path(
+                    &self.content_library_dir,
+                    cached_info.hash,
+                    filename.extension(),
+                );
 
                 if let Ok(mut file) = std::fs::File::open(&content_path) {
                     let filesize = file.metadata().ok().as_ref().map(std::fs::Metadata::len);
-                    let summary = self.load_mod_summary(cached_info.hash, filesize, &mut file, content_path.extension(), false);
+                    let summary =
+                        self.load_mod_summary(cached_info.hash, filesize, &mut file, content_path.extension(), false);
                     self.put(cached_info.hash, summary.clone());
                     Some(summary)
                 } else {
@@ -870,12 +1166,15 @@ impl ModMetadataManager {
             };
 
             Some(ModpackFile {
-                source: ModpackFileSource::DownloadCurseforge { file_id: curseforge_file.file_id },
+                source: ModpackFileSource::DownloadCurseforge {
+                    file_id: curseforge_file.file_id,
+                },
                 path: ModpackFilePath::Filename(filename),
                 hash: cached_info.hash,
                 summary,
                 default_disabled,
-                disabled_third_party_downloads: cached_info.disabled_third_party_downloads
+                disabled_third_party_downloads: cached_info.disabled_third_party_downloads,
+                project_id: Some(curseforge_file.project_id.to_string().into()),
             })
         });
 
@@ -905,16 +1204,24 @@ impl ModMetadataManager {
                 unknown_files: unknown_files.into(),
                 files: modpack_files.into(),
                 minecraft: manifest_json.minecraft,
-            }
+            },
         }))
     }
 
-    fn load_jarjar<R: rc_zip_sync::HasCursor>(self: &Arc<Self>, hash: [u8; 20], _filesize: Option<u64>, archive: &rc_zip_sync::ArchiveHandle<R>, file: EntryHandle<'_, R>) -> Option<Arc<ContentSummary>> {
+    fn load_jarjar<R: rc_zip_sync::HasCursor>(
+        self: &Arc<Self>,
+        hash: [u8; 20],
+        _filesize: Option<u64>,
+        archive: &rc_zip_sync::ArchiveHandle<R>,
+        file: EntryHandle<'_, R>,
+    ) -> Option<Arc<ContentSummary>> {
         let bytes = file.bytes().ok()?;
 
-        let metadata_json: JarJarMetadata = serde_json::from_slice(&bytes).inspect_err(|e| {
-            log::error!("Error parsing jarjar/metadata.json: {e}");
-        }).ok()?;
+        let metadata_json: JarJarMetadata = serde_json::from_slice(&bytes)
+            .inspect_err(|e| {
+                log::error!("Error parsing jarjar/metadata.json: {e}");
+            })
+            .ok()?;
 
         drop(file);
 
@@ -937,7 +1244,47 @@ impl ModMetadataManager {
         None
     }
 
-    fn load_from_java_manifest<R: rc_zip_sync::HasCursor>(self: &Arc<Self>, hash: [u8; 20], filesize: Option<u64>, _archive: &rc_zip_sync::ArchiveHandle<R>, file: EntryHandle<'_, R>) -> Option<Arc<ContentSummary>> {
+    /// Reads a plugin's `plugin.yml` or `paper-plugin.yml`. Neither format has an icon field, so the
+    /// conventional icon file names are checked instead; most plugins have none, in which case the
+    /// content list falls back to the icon of the Modrinth or CurseForge project it came from.
+    fn load_bukkit_plugin<R: rc_zip_sync::HasCursor>(
+        self: &Arc<Self>,
+        hash: [u8; 20],
+        filesize: Option<u64>,
+        archive: &rc_zip_sync::ArchiveHandle<R>,
+        file: EntryHandle<'_, R>,
+        content_type: ContentType,
+    ) -> Option<Arc<ContentSummary>> {
+        let bytes = file.bytes().ok()?;
+        let descriptor = schema::bukkit_plugin::parse_bukkit_plugin_descriptor(&String::from_utf8_lossy(&bytes))?;
+        drop(file);
+
+        let name: Arc<str> = descriptor.name.as_deref()?.into();
+
+        let png_icon = schema::bukkit_plugin::PLUGIN_ICON_NAMES
+            .iter()
+            .find_map(|icon| archive.by_name(icon).and_then(load_icon));
+
+        Some(Arc::new(ContentSummary {
+            id: Some(name.clone()),
+            hash,
+            filesize,
+            name: Some(name),
+            authors: descriptor.authors_string().unwrap_or_default().into(),
+            version_str: descriptor.version.as_deref().map(create_version_string).unwrap_or_default(),
+            rich_description: None,
+            png_icon,
+            extra: content_type,
+        }))
+    }
+
+    fn load_from_java_manifest<R: rc_zip_sync::HasCursor>(
+        self: &Arc<Self>,
+        hash: [u8; 20],
+        filesize: Option<u64>,
+        _archive: &rc_zip_sync::ArchiveHandle<R>,
+        file: EntryHandle<'_, R>,
+    ) -> Option<Arc<ContentSummary>> {
         let bytes = file.bytes().ok()?;
 
         let manifest_str = str::from_utf8(&bytes).ok()?;
@@ -950,6 +1297,11 @@ impl ModMetadataManager {
             impl_title.as_str().into()
         } else if let Some(spec_title) = manifest_map.get("Specification-Title") {
             spec_title.as_str().into()
+        } else if let Some(bundle_name) = manifest_map.get("Bundle-Name") {
+            bundle_name.as_str().into()
+        } else if let Some(symbolic_name) = manifest_map.get("Bundle-SymbolicName") {
+            // May carry directives after a semicolon, e.g. `com.example.lib;singleton:=true`
+            symbolic_name.split(';').next().unwrap_or(symbolic_name).trim().into()
         } else {
             return None;
         };
@@ -966,6 +1318,8 @@ impl ModMetadataManager {
             Some(Arc::from(format!("v{impl_version}")))
         } else if let Some(spec_version) = manifest_map.get("Specification-Version") {
             Some(Arc::from(format!("v{spec_version}")))
+        } else if let Some(bundle_version) = manifest_map.get("Bundle-Version") {
+            Some(Arc::from(format!("v{bundle_version}")))
         } else {
             None
         };
@@ -979,22 +1333,39 @@ impl ModMetadataManager {
             version_str: version.unwrap_or_default(),
             rich_description: None,
             png_icon: None,
-            extra: ContentType::JavaModule
+            extra: ContentType::JavaModule,
         }))
     }
 
-    fn load_from_pack_mcmeta<R: rc_zip_sync::HasCursor>(self: &Arc<Self>, hash: [u8; 20], filesize: Option<u64>, archive: &rc_zip_sync::ArchiveHandle<R>, file: EntryHandle<'_, R>) -> Option<Arc<ContentSummary>> {
+    fn load_from_pack_mcmeta<R: rc_zip_sync::HasCursor>(
+        self: &Arc<Self>,
+        hash: [u8; 20],
+        filesize: Option<u64>,
+        archive: &rc_zip_sync::ArchiveHandle<R>,
+        file: EntryHandle<'_, R>,
+    ) -> Option<Arc<ContentSummary>> {
         let bytes = file.bytes().ok()?;
 
-        let pack_mcmeta: PackMcmeta = serde_json::from_slice(&bytes).inspect_err(|e| {
-            log::error!("Error parsing pack.mcmeta: {e}");
-        }).ok()?;
+        let pack_mcmeta: PackMcmeta = serde_json::from_slice(&bytes)
+            .inspect_err(|e| {
+                log::error!("Error parsing pack.mcmeta: {e}");
+            })
+            .ok()?;
 
         drop(file);
 
         let mut png_icon = None;
         if let Some(icon) = archive.by_name("pack.png") {
             png_icon = load_icon(icon);
+        }
+
+        // Resource packs and datapacks share pack.mcmeta; what tells them apart is whether the
+        // pack carries assets for the client or data for the world
+        let mut has_assets = false;
+        let mut has_data = false;
+        for entry in archive.entries() {
+            has_assets |= entry.name.starts_with("assets/");
+            has_data |= entry.name.starts_with("data/");
         }
 
         Some(Arc::new(ContentSummary {
@@ -1006,15 +1377,22 @@ impl ModMetadataManager {
             version_str: "".into(),
             rich_description: Some(Arc::new(pack_mcmeta.pack.description)),
             png_icon,
-            extra: ContentType::ResourcePack
+            extra: pack_type(has_assets, has_data),
         }))
     }
 
-    // Used for resourcepack folders
-    pub fn create_resource_pack(pack_mcmeta_bytes: &[u8], pack_png_bytes: Option<&[u8]>) -> Option<Arc<ContentSummary>> {
-        let pack_mcmeta: PackMcmeta = serde_json::from_slice(&pack_mcmeta_bytes).inspect_err(|e| {
-            log::error!("Error parsing pack.mcmeta: {e}");
-        }).ok()?;
+    // Used for resourcepack and datapack folders
+    pub fn create_resource_pack(
+        pack_mcmeta_bytes: &[u8],
+        pack_png_bytes: Option<&[u8]>,
+        has_assets: bool,
+        has_data: bool,
+    ) -> Option<Arc<ContentSummary>> {
+        let pack_mcmeta: PackMcmeta = serde_json::from_slice(&pack_mcmeta_bytes)
+            .inspect_err(|e| {
+                log::error!("Error parsing pack.mcmeta: {e}");
+            })
+            .ok()?;
 
         let png_icon = pack_png_bytes.map(load_icon_bytes).flatten();
 
@@ -1027,11 +1405,32 @@ impl ModMetadataManager {
             version_str: "".into(),
             rich_description: Some(Arc::new(pack_mcmeta.pack.description)),
             png_icon,
-            extra: ContentType::ResourcePack
+            extra: pack_type(has_assets, has_data),
         }))
     }
 }
 
+/// A pack with only world data is a datapack. One carrying assets, with or without data, is
+/// treated as the resource pack it also is.
+fn pack_type(has_assets: bool, has_data: bool) -> ContentType {
+    if has_data && !has_assets {
+        ContentType::Datapack
+    } else {
+        ContentType::ResourcePack
+    }
+}
+
+/// Names the cached icon of the project a piece of content was installed from. Project ids are
+/// alphanumeric on both sites, which keeps the key safe to use as a filename.
+pub fn remote_icon_key(source: &ContentSource) -> Option<Arc<str>> {
+    match source {
+        ContentSource::ModrinthProject { project_id } if project_id.chars().all(|c| c.is_ascii_alphanumeric()) => {
+            Some(format!("modrinth-{project_id}").into())
+        },
+        ContentSource::CurseforgeProject { project_id } => Some(format!("curseforge-{project_id}").into()),
+        _ => None,
+    }
+}
 
 fn load_icon<R: rc_zip_sync::HasCursor>(icon_file: rc_zip_sync::EntryHandle<R>) -> Option<UniqueBytes> {
     let Ok(icon_bytes) = icon_file.bytes() else {
@@ -1042,10 +1441,20 @@ fn load_icon<R: rc_zip_sync::HasCursor>(icon_file: rc_zip_sync::EntryHandle<R>) 
 }
 
 fn load_icon_bytes(icon_bytes: &[u8]) -> Option<UniqueBytes> {
+    load_icon_bytes_inner(icon_bytes, false)
+}
+
+/// Like [`load_icon_bytes`], but always re-encodes, since project icons are often WebP or JPEG
+/// and the frontend only decodes PNG
+fn load_icon_bytes_as_png(icon_bytes: &[u8]) -> Option<UniqueBytes> {
+    load_icon_bytes_inner(icon_bytes, true)
+}
+
+fn load_icon_bytes_inner(icon_bytes: &[u8], force_png: bool) -> Option<UniqueBytes> {
     let Ok(mut image) = image::load_from_memory(&icon_bytes) else {
         return None;
     };
-    let mut changed = false;
+    let mut changed = force_png;
 
     if let Some(cropped) = crop_to_content(&image) {
         image = cropped;
@@ -1070,7 +1479,11 @@ fn load_icon_bytes(icon_bytes: &[u8]) -> Option<UniqueBytes> {
 
     let mut modified_bytes = Vec::new();
     let mut cursor = Cursor::new(&mut modified_bytes);
-    let encoder = image::codecs::png::PngEncoder::new_with_quality(&mut cursor, image::codecs::png::CompressionType::Best, Default::default());
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(
+        &mut cursor,
+        image::codecs::png::CompressionType::Best,
+        Default::default(),
+    );
     if image.write_with_encoder(encoder).is_err() {
         return None;
     }
@@ -1101,7 +1514,7 @@ fn crop_to_content(image: &DynamicImage) -> Option<DynamicImage> {
             return None;
         }
         for y in min_y..max_y {
-            if image.get_pixel(max_x-1, y).0[3] != 0 {
+            if image.get_pixel(max_x - 1, y).0[3] != 0 {
                 break 'crop_max_x;
             }
         }
@@ -1123,7 +1536,7 @@ fn crop_to_content(image: &DynamicImage) -> Option<DynamicImage> {
             return None;
         }
         for x in min_x..max_x {
-            if image.get_pixel(x, max_y-1).0[3] != 0 {
+            if image.get_pixel(x, max_y - 1).0[3] != 0 {
                 break 'crop_max_y;
             }
         }
@@ -1197,7 +1610,7 @@ impl ContentSources {
                     ContentSource::ModrinthProject { project_id: _ } => {
                         old_source == &value || value == ContentSource::ModrinthUnknown
                     },
-                    _ => old_source == &value
+                    _ => old_source == &value,
                 };
                 if !skip {
                     values[existing].1 = value;
@@ -1274,7 +1687,7 @@ impl ContentSources {
                 data.push(3_u8);
                 data.push(4_u8);
                 data.extend_from_slice(&project_id.to_le_bytes());
-            }
+            },
         }
     }
 
@@ -1363,7 +1776,9 @@ impl ContentSources {
                             continue;
                         };
 
-                        ContentSource::ModrinthProject { project_id: project_id.into() }
+                        ContentSource::ModrinthProject {
+                            project_id: project_id.into(),
+                        }
                     },
                     3 => {
                         debug_assert_eq!(type_and_size_buf[1], 4);
@@ -1373,12 +1788,14 @@ impl ContentSources {
                             break;
                         }
 
-                        ContentSource::CurseforgeProject { project_id: u32::from_le_bytes(id_buf) }
+                        ContentSource::CurseforgeProject {
+                            project_id: u32::from_le_bytes(id_buf),
+                        }
                     },
                     _ => {
                         cursor.consume(type_and_size_buf[1] as usize);
                         continue;
-                    }
+                    },
                 };
 
                 match values.binary_search_by_key(&key_buf, |v| v.0) {
@@ -1394,7 +1811,7 @@ impl ContentSources {
 
         Ok(Self {
             by_first_byte,
-            dirty: [0; 8]
+            dirty: [0; 8],
         })
     }
 }
@@ -1411,8 +1828,7 @@ fn create_version_string(ver: &str) -> Arc<str> {
 #[serde_as]
 #[derive(Deserialize)]
 struct LegacyDeserializedContentSources(
-    #[serde_as(as = "FxHashMap<DeserializeAsHex, _>")]
-    FxHashMap<[u8; 20], LegacyContentSource>
+    #[serde_as(as = "FxHashMap<DeserializeAsHex, _>")] FxHashMap<[u8; 20], LegacyContentSource>,
 );
 
 struct DeserializeAsHex {}
@@ -1420,7 +1836,8 @@ struct DeserializeAsHex {}
 impl<'de> DeserializeAs<'de, [u8; 20]> for DeserializeAsHex {
     fn deserialize_as<D>(deserializer: D) -> Result<[u8; 20], D::Error>
     where
-        D: serde::Deserializer<'de> {
+        D: serde::Deserializer<'de>,
+    {
         hex::serde::deserialize(deserializer)
     }
 }
@@ -1429,4 +1846,199 @@ impl<'de> DeserializeAs<'de, [u8; 20]> for DeserializeAsHex {
 pub enum LegacyContentSource {
     Manual,
     Modrinth,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        ffi::OsStr,
+        io::{Cursor, Write},
+        path::PathBuf,
+        sync::Arc,
+        time::{Duration, SystemTime},
+    };
+
+    use bridge::instance::{ContentSummary, ContentType};
+    use schema::content::ContentSource;
+
+    use super::{ModMetadataManager, REMOTE_ICON_MAX_AGE, remote_icon_key};
+
+    const PLUGIN_YML: &[u8] =
+        b"name: Allium\nversion: '1.4.0'\nmain: codes.castled.allium.Allium\nauthors: [castledking, Moulberry]\n";
+    const PAPER_PLUGIN_YML: &[u8] =
+        b"name: Karasu\nversion: 2.1\nmain: codes.castled.karasu.Karasu\napi-version: '1.21'\n";
+    const FABRIC_MOD_JSON: &[u8] =
+        br#"{"schemaVersion": 1, "id": "griefprevention3d", "version": "18.4.8", "name": "GriefPrevention3D"}"#;
+
+    fn summarize(entries: &[(&str, &[u8])]) -> Arc<ContentSummary> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data) in entries {
+            writer.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        let jar = writer.finish().unwrap().into_inner();
+
+        // Nothing is written while summarizing, so the directories don't need to exist
+        let dir = std::env::temp_dir().join("pandora-mod-metadata-tests");
+        let manager = Arc::new(ModMetadataManager::load(dir.clone().into(), dir.into()));
+        manager.get_bytes(&jar, Some(OsStr::new("jar")))
+    }
+
+    fn png_icon() -> Vec<u8> {
+        let image = image::RgbaImage::from_pixel(16, 16, image::Rgba([200, 80, 40, 255]));
+        let mut bytes = Vec::new();
+        image.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn reads_plugin_yml() {
+        let summary = summarize(&[("plugin.yml", PLUGIN_YML)]);
+        assert!(matches!(summary.extra, ContentType::BukkitPlugin));
+        assert_eq!(summary.name.as_deref(), Some("Allium"));
+        assert_eq!(&*summary.version_str, "v1.4.0");
+        assert_eq!(&*summary.authors, "By castledking, Moulberry");
+        assert!(summary.png_icon.is_none());
+    }
+
+    #[test]
+    fn reads_paper_plugin_yml() {
+        let summary = summarize(&[("paper-plugin.yml", PAPER_PLUGIN_YML)]);
+        assert!(matches!(summary.extra, ContentType::PaperPlugin));
+        assert_eq!(summary.name.as_deref(), Some("Karasu"));
+        assert_eq!(&*summary.version_str, "v2.1");
+    }
+
+    #[test]
+    fn plugin_yml_wins_over_paper_plugin_yml() {
+        let summary = summarize(&[("paper-plugin.yml", PAPER_PLUGIN_YML), ("plugin.yml", PLUGIN_YML)]);
+        assert!(matches!(summary.extra, ContentType::BukkitPlugin));
+    }
+
+    #[test]
+    fn mod_descriptor_wins_over_plugin_yml() {
+        let summary = summarize(&[("plugin.yml", PLUGIN_YML), ("fabric.mod.json", FABRIC_MOD_JSON)]);
+        assert!(matches!(summary.extra, ContentType::Fabric));
+        assert_eq!(summary.name.as_deref(), Some("GriefPrevention3D"));
+    }
+
+    #[test]
+    fn reads_plugin_icon() {
+        let icon = png_icon();
+        let summary = summarize(&[("plugin.yml", PLUGIN_YML), ("plugin.png", &icon)]);
+        assert!(summary.png_icon.is_some());
+    }
+
+    #[test]
+    fn reads_bundle_manifest() {
+        let manifest = b"Manifest-Version: 1.0\r\nBundle-SymbolicName: codes.castled.example;singleton:=true\r\nBundle-Version: 3.0.0\r\n";
+        let summary = summarize(&[("META-INF/MANIFEST.MF", manifest)]);
+        assert!(matches!(summary.extra, ContentType::JavaModule));
+        assert_eq!(summary.name.as_deref(), Some("codes.castled.example"));
+        assert_eq!(&*summary.version_str, "v3.0.0");
+    }
+
+    #[test]
+    fn remote_icons_are_png() {
+        let mut webp = Vec::new();
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([10, 120, 220, 255]))
+            .write_to(&mut Cursor::new(&mut webp), image::ImageFormat::WebP)
+            .unwrap();
+        let png = super::load_icon_bytes_as_png(&webp).unwrap();
+        assert_eq!(image::guess_format(&png).unwrap(), image::ImageFormat::Png);
+    }
+
+    fn png_icon_color(rgba: [u8; 4]) -> Vec<u8> {
+        let image = image::RgbaImage::from_pixel(16, 16, image::Rgba(rgba));
+        let mut bytes = Vec::new();
+        image.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        bytes
+    }
+
+    fn temp_meta_dir(name: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("pandora-mod-metadata-{name}-{unique}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn remote_icon_refresh_respects_ttl_and_invalidation() {
+        let dir = temp_meta_dir("remote-icon-refresh");
+        let manager = Arc::new(ModMetadataManager::load(dir.clone().into(), dir.clone().into()));
+        let source = ContentSource::ModrinthProject {
+            project_id: "ygnk0YMD".into(),
+        };
+        let key = remote_icon_key(&source).unwrap();
+
+        let first = png_icon_color([200, 80, 40, 255]);
+        let second = png_icon_color([40, 180, 220, 255]);
+
+        assert_eq!(manager.claim_remote_icon_attempt(&key), Some(false));
+        assert_eq!(manager.claim_remote_icon_attempt(&key), None);
+
+        assert!(manager.store_remote_icon(key.clone(), &first));
+        assert!(!manager.store_remote_icon(key.clone(), &first));
+
+        // Fresh cached icon shouldn't trigger another fetch even if attempts are cleared
+        manager.release_remote_icon_attempt(&key);
+        assert_eq!(manager.claim_remote_icon_attempt(&key), None);
+
+        // Explicit invalidation (e.g. Set Project) keeps the old icon visible while forcing a refresh
+        let old_bytes = manager.remote_icon(&key).unwrap();
+        manager.invalidate_remote_icon(&source);
+        assert_eq!(manager.remote_icon(&key).as_ref(), Some(&old_bytes));
+        assert_eq!(manager.claim_remote_icon_attempt(&key), Some(true));
+        assert_eq!(manager.claim_remote_icon_attempt(&key), None);
+
+        assert!(manager.store_remote_icon(key.clone(), &second));
+        let new_bytes = manager.remote_icon(&key).unwrap();
+        assert_ne!(old_bytes, new_bytes);
+
+        // Expired cached icon still renders while claiming a background refresh
+        manager.release_remote_icon_attempt(&key);
+        manager.remote_icons.write().get_mut(&key).unwrap().cached_at =
+            Some(SystemTime::now() - REMOTE_ICON_MAX_AGE - Duration::from_secs(60));
+        assert_eq!(manager.remote_icon(&key).as_ref(), Some(&new_bytes));
+        assert_eq!(manager.claim_remote_icon_attempt(&key), Some(false));
+
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn has_embedded_icon_distinguishes_jar_vs_remote_icon() {
+        let dir = temp_meta_dir("embedded-icon");
+        let manager = Arc::new(ModMetadataManager::load(dir.clone().into(), dir.clone().into()));
+        let source = ContentSource::ModrinthProject {
+            project_id: "ygnk0YMD".into(),
+        };
+        let key = remote_icon_key(&source).unwrap();
+        let icon = png_icon();
+        assert!(manager.store_remote_icon(key, &icon));
+
+        let build_jar = |entries: &[(&str, &[u8])]| {
+            let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, content) in entries {
+                writer.start_file(*name, options).unwrap();
+                writer.write_all(content).unwrap();
+            }
+            writer.finish().unwrap().into_inner()
+        };
+
+        let no_icon_jar = build_jar(&[("plugin.yml", PLUGIN_YML)]);
+        let no_icon_summary = manager.get_bytes(&no_icon_jar, Some(OsStr::new("jar")));
+        let with_remote = manager.with_remote_icon(no_icon_summary.clone(), &source);
+        assert!(with_remote.png_icon.is_some());
+        assert!(!manager.has_embedded_icon(&with_remote.hash));
+
+        let embedded_jar = build_jar(&[("plugin.yml", PLUGIN_YML), ("plugin.png", &icon)]);
+        let embedded_summary = manager.get_bytes(&embedded_jar, Some(OsStr::new("jar")));
+        assert!(manager.has_embedded_icon(&embedded_summary.hash));
+
+        _ = std::fs::remove_dir_all(&dir);
+    }
 }

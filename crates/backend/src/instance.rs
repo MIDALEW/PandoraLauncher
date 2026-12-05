@@ -1,25 +1,45 @@
 use std::{
-    collections::HashSet, hash::{DefaultHasher, Hash, Hasher}, io::Read, path::{Path, PathBuf}, sync::Arc, time::{Instant, SystemTime, UNIX_EPOCH}
+    collections::HashSet,
+    hash::{DefaultHasher, Hash, Hasher},
+    io::Read,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::Context;
 use base64::Engine;
 use bridge::{
     instance::{
-        ContentFolder, ContentSummary, ContentUpdateContext, ContentUpdateStatus, InstanceContentID, InstanceContentSummary, InstanceID, InstancePlaytime, InstanceServerSummary, InstanceStatus, InstanceWorldSummary
-    }, keep_alive::KeepAliveHandle, message::{BridgeDataLoadState, MessageToFrontend}, notify_signal::{KeepAliveNotifySignal, KeepAliveNotifySignalHandle},
+        ContentFolder, ContentSummary, ContentUpdateContext, ContentUpdateStatus, InstanceContentID,
+        InstanceContentSummary, InstanceID, InstancePlaytime, InstanceServerSummary, InstanceStatus,
+        InstanceWorldSummary,
+    },
+    keep_alive::KeepAliveHandle,
+    message::{BridgeDataLoadState, MessageToFrontend},
+    notify_signal::{KeepAliveNotifySignal, KeepAliveNotifySignalHandle},
 };
 use command::PandoraProcess;
 use futures::FutureExt;
-use rustc_hash::FxHashSet;
-use schema::{auxiliary::{AuxDisabledChildren, AuxiliaryContentMeta}, instance::InstanceConfiguration, loader::Loader, unique_bytes::UniqueBytes};
+use rustc_hash::{FxHashMap, FxHashSet};
+use schema::{
+    auxiliary::AuxiliaryContentMeta, instance::InstanceConfiguration, loader::Loader, unique_bytes::UniqueBytes,
+};
 use serde::{Deserialize, Serialize};
 use strum::IntoEnumIterator;
 use thiserror::Error;
 
 use ustr::Ustr;
 
-use crate::{BackendState, BackendStateFileWatching, WatchTarget, fs::{FolderChanges, IoOrSerializationError}, id_slab::{GetId, Id}, launcher_import, mod_metadata::{ContentUpdateAction, ContentUpdateKey, ModMetadataManager}, persistent::Persistent, server_list_pinger::{PingResult, ServerListPinger}};
+use crate::{
+    BackendState, BackendStateFileWatching, WatchTarget,
+    fs::{FolderChanges, IoOrSerializationError},
+    id_slab::{GetId, Id},
+    launcher_import,
+    mod_metadata::{ContentUpdateAction, ContentUpdateKey, ModMetadataManager},
+    persistent::Persistent,
+    server_list_pinger::{PingResult, ServerListPinger},
+};
 
 #[derive(Debug)]
 pub struct Instance {
@@ -57,6 +77,12 @@ pub struct Instance {
     /// which should be removed again once the game stops
     pub temporary_mod_files: Vec<TemporaryModFile>,
     pub content_state: enum_map::EnumMap<ContentFolder, ContentFolderState>,
+
+    /// Set when the instance was renamed while running. `name` already has the new name, and the
+    /// folder is renamed to match once it stops, since the game has its folder open by path.
+    pub rename_folder_when_stopped: bool,
+    /// Set when the instance was deleted while running. It's stopped, then deleted once it has.
+    pub delete_when_stopped: bool,
 }
 
 /// A snapshot of the contents of the mods folder, taken when the folder was frozen
@@ -91,7 +117,7 @@ pub struct ContentFolderState {
     dirty_paths: FolderChanges,
     generation: usize,
     pending_load: Option<KeepAliveNotifySignalHandle>,
-    summaries: Option<Arc<[InstanceContentSummary]>>,
+    pub(crate) summaries: Option<Arc<[InstanceContentSummary]>>,
 }
 
 impl ContentFolderState {
@@ -150,14 +176,18 @@ impl Instance {
 
         self.name = path.file_name().unwrap().to_string_lossy().into_owned().into();
         self.root_path = path.into();
+        // Whatever moved it, the name now matches the folder again
+        self.rename_folder_when_stopped = false;
         self.configuration = Persistent::load_or(path.join("info_v1.json").into(), self.configuration.get().clone());
         self.stats = Persistent::load_or(path.join("stats_v1.json").into(), self.stats.get().clone());
 
         let mut dot_minecraft_path = path.to_owned();
         dot_minecraft_path.push(".minecraft");
 
+        let is_server = self.configuration.get().server.is_some();
         for content_folder in ContentFolder::iter() {
-            self.content_state[content_folder].path = dot_minecraft_path.join(content_folder.folder_name()).into();
+            self.content_state[content_folder].path =
+                content_folder_path(&dot_minecraft_path, content_folder, is_server).into();
             self.mark_content_dirty(backend, content_folder, FolderChanges::all_dirty(), true);
         }
 
@@ -184,13 +214,19 @@ impl Instance {
 
         for folder in ContentFolder::iter() {
             if self.content_state[folder].load_state.is_not_unloaded() {
-                file_watching.watch_filesystem(self.content_state[folder].path.clone(), WatchTarget::InstanceContentDir { id: self.id, folder });
+                file_watching.watch_filesystem(
+                    self.content_state[folder].path.clone(),
+                    WatchTarget::InstanceContentDir { id: self.id, folder },
+                );
                 watch_dot_minecraft = true;
             }
         }
 
         if watch_dot_minecraft {
-            file_watching.watch_filesystem(self.dot_minecraft_path.clone(), WatchTarget::InstanceDotMinecraftDir { id: self.id });
+            file_watching.watch_filesystem(
+                self.dot_minecraft_path.clone(),
+                WatchTarget::InstanceDotMinecraftDir { id: self.id },
+            );
         }
     }
 
@@ -213,10 +249,7 @@ impl Instance {
         None
     }
 
-    pub async fn load_worlds(
-        backend: Arc<BackendState>,
-        id: InstanceID,
-    ) -> Option<Arc<[InstanceWorldSummary]>> {
+    pub async fn load_worlds(backend: Arc<BackendState>, id: InstanceID) -> Option<Arc<[InstanceWorldSummary]>> {
         Self::load_worlds_inner(backend, id).await
     }
 
@@ -235,34 +268,33 @@ impl Instance {
                 let mut guard = backend.instance_state.write();
                 let this = guard.instances.get_mut(id)?;
 
-                if let Some(pending) = &this.pending_worlds_load && !pending.is_notified() {
+                if let Some(pending) = &this.pending_worlds_load
+                    && !pending.is_notified()
+                {
                     await_pending = Some(pending.clone());
                     continue;
                 }
 
                 let mut file_watching = backend.file_watching.write();
-                file_watching.watch_filesystem(this.dot_minecraft_path.clone(), WatchTarget::InstanceDotMinecraftDir {
-                    id: this.id,
-                });
-                file_watching.watch_filesystem(this.saves_path.clone(), WatchTarget::InstanceSavesDir {
-                    id: this.id,
-                });
+                file_watching.watch_filesystem(
+                    this.dot_minecraft_path.clone(),
+                    WatchTarget::InstanceDotMinecraftDir { id: this.id },
+                );
+                file_watching.watch_filesystem(this.saves_path.clone(), WatchTarget::InstanceSavesDir { id: this.id });
 
                 let (all_dirty, dirty_paths) = this.dirty_worlds.take();
-                let future = if let Some(last) = &this.worlds && !all_dirty {
+                let future = if let Some(last) = &this.worlds
+                    && !all_dirty
+                {
                     if !dirty_paths.is_empty() {
                         let last = last.clone();
-                        tokio::task::spawn_blocking(move || {
-                            Self::load_worlds_dirty(dirty_paths, last)
-                        })
+                        tokio::task::spawn_blocking(move || Self::load_worlds_dirty(dirty_paths, last))
                     } else {
                         return Some(last.clone());
                     }
                 } else {
                     let saves_path = this.saves_path.clone();
-                    tokio::task::spawn_blocking(move || {
-                        Self::load_worlds_all(&saves_path)
-                    })
+                    tokio::task::spawn_blocking(move || Self::load_worlds_all(&saves_path))
                 };
 
                 let keep_alive = KeepAliveNotifySignal::new();
@@ -284,14 +316,12 @@ impl Instance {
 
             backend.send.send(MessageToFrontend::InstanceWorldsUpdated {
                 id,
-                worlds: Arc::clone(&worlds)
+                worlds: Arc::clone(&worlds),
             });
 
             let mut file_watching = backend.file_watching.write();
             for summary in worlds.iter() {
-                file_watching.watch_filesystem(summary.level_path.clone(), WatchTarget::InstanceWorldDir {
-                    id,
-                });
+                file_watching.watch_filesystem(summary.level_path.clone(), WatchTarget::InstanceWorldDir { id });
             }
             drop(file_watching);
 
@@ -300,7 +330,8 @@ impl Instance {
                 tokio::task::spawn(Self::load_worlds_inner(backend.clone(), id));
             }
             Some(worlds)
-        }.boxed()
+        }
+        .boxed()
     }
 
     fn load_worlds_all(saves_path: &Path) -> Arc<[InstanceWorldSummary]> {
@@ -344,7 +375,10 @@ impl Instance {
         summaries.into()
     }
 
-    fn load_worlds_dirty(dirty: FxHashSet<Arc<Path>>, last: Arc<[InstanceWorldSummary]>) -> Arc<[InstanceWorldSummary]> {
+    fn load_worlds_dirty(
+        dirty: FxHashSet<Arc<Path>>,
+        last: Arc<[InstanceWorldSummary]>,
+    ) -> Arc<[InstanceWorldSummary]> {
         log::debug!("Loading changed worlds");
         log::trace!("Changed worlds: {:?}", dirty);
 
@@ -388,19 +422,11 @@ impl Instance {
         summaries.into()
     }
 
-    pub async fn load_servers(
-        backend: Arc<BackendState>,
-        id: InstanceID,
-    ) -> Option<Arc<[InstanceServerSummary]>> {
+    pub async fn load_servers(backend: Arc<BackendState>, id: InstanceID) -> Option<Arc<[InstanceServerSummary]>> {
         Self::load_servers_inner(backend, id).await
     }
 
-    pub async fn reorder_servers(
-        backend: Arc<BackendState>,
-        id: InstanceID,
-        from_index: usize,
-        to_index: usize,
-    ) {
+    pub async fn reorder_servers(backend: Arc<BackendState>, id: InstanceID, from_index: usize, to_index: usize) {
         let server_dat_path = {
             let guard = backend.instance_state.read();
             let Some(instance) = guard.instances.get(id) else {
@@ -466,17 +492,22 @@ impl Instance {
                 let mut guard = backend.instance_state.write();
                 let this = guard.instances.get_mut(id)?;
 
-                if let Some(pending) = &this.pending_servers_load && !pending.is_notified() {
+                if let Some(pending) = &this.pending_servers_load
+                    && !pending.is_notified()
+                {
                     await_pending = Some(pending.clone());
                     continue;
                 }
 
                 let mut file_watching = backend.file_watching.write();
-                file_watching.watch_filesystem(this.dot_minecraft_path.clone(), WatchTarget::InstanceDotMinecraftDir {
-                    id: this.id,
-                });
+                file_watching.watch_filesystem(
+                    this.dot_minecraft_path.clone(),
+                    WatchTarget::InstanceDotMinecraftDir { id: this.id },
+                );
 
-                let future = if let Some(last) = &this.servers && !this.dirty_servers {
+                let future = if let Some(last) = &this.servers
+                    && !this.dirty_servers
+                {
                     return Some(last.clone());
                 } else {
                     let server_dat_path = this.server_dat_path.clone();
@@ -509,7 +540,7 @@ impl Instance {
 
             backend.send.send(MessageToFrontend::InstanceServersUpdated {
                 id,
-                servers: Arc::clone(&servers)
+                servers: Arc::clone(&servers),
             });
 
             keep_alive.notify();
@@ -517,10 +548,16 @@ impl Instance {
                 tokio::task::spawn(Self::load_servers_inner(backend, id));
             }
             Some(servers)
-        }.boxed()
+        }
+        .boxed()
     }
 
-    fn load_servers_all(server_dat_path: &Path, backend: &Arc<BackendState>, version: Ustr, instance: InstanceID) -> Arc<[InstanceServerSummary]> {
+    fn load_servers_all(
+        server_dat_path: &Path,
+        backend: &Arc<BackendState>,
+        version: Ustr,
+        instance: InstanceID,
+    ) -> Arc<[InstanceServerSummary]> {
         log::info!("Loading servers from {:?}", server_dat_path);
 
         if !server_dat_path.is_file() {
@@ -563,27 +600,38 @@ impl Instance {
                 let this = guard.instances.get_mut(id)?;
                 let state = &mut this.content_state[content_folder];
 
-                if let Some(pending) = &state.pending_load && !pending.is_notified() {
+                if let Some(pending) = &state.pending_load
+                    && !pending.is_notified()
+                {
                     await_pending = Some(pending.clone());
                     continue;
                 }
 
                 let mut file_watching = backend.file_watching.write();
-                file_watching.watch_filesystem(this.dot_minecraft_path.clone(), WatchTarget::InstanceDotMinecraftDir {
-                    id: this.id,
-                });
-                file_watching.watch_filesystem(state.path.clone(), WatchTarget::InstanceContentDir {
-                    id: this.id,
-                    folder: content_folder
-                });
+                file_watching.watch_filesystem(
+                    this.dot_minecraft_path.clone(),
+                    WatchTarget::InstanceDotMinecraftDir { id: this.id },
+                );
+                file_watching.watch_filesystem(
+                    state.path.clone(),
+                    WatchTarget::InstanceContentDir {
+                        id: this.id,
+                        folder: content_folder,
+                    },
+                );
 
-                if this.frozen_mods_folder && content_folder == ContentFolder::Mods && let Some(last) = &state.summaries {
+                if this.frozen_mods_folder
+                    && content_folder == ContentFolder::Mods
+                    && let Some(last) = &state.summaries
+                {
                     return Some(last.clone());
                 }
 
                 let (all_dirty, dirty_paths) = state.dirty_paths.take();
                 let skip_paths: FxHashSet<PathBuf> = this.temporary_mod_files.iter().map(|file| file.path.clone()).collect();
-                let future = if let Some(last) = &state.summaries && !all_dirty {
+                let future = if let Some(last) = &state.summaries
+                    && !all_dirty
+                {
                     if !dirty_paths.is_empty() {
                         let mod_metadata_manager = backend.mod_metadata_manager.clone();
                         let last = last.clone();
@@ -631,7 +679,10 @@ impl Instance {
                 };
             }
 
-            if content_folder == ContentFolder::Shaders && !result.is_empty() && !this.configuration.get().show_shader_tab {
+            if content_folder == ContentFolder::Shaders
+                && !result.is_empty()
+                && !this.configuration.get().show_shader_tab
+            {
                 this.configuration.modify(|config| {
                     config.show_shader_tab = true;
                 });
@@ -674,24 +725,27 @@ impl Instance {
             backend.send.send(MessageToFrontend::InstanceContentUpdated {
                 id,
                 content_folder,
-                content: Arc::clone(&result)
+                content: Arc::clone(&result),
             });
+
+            crate::content_links::after_content_loaded(&backend, id, content_folder, &result);
 
             keep_alive.notify();
             if should_load {
                 tokio::task::spawn(Self::load_content_inner(backend, id, content_folder));
             }
             Some(result)
-        }.boxed()
+        }
+        .boxed()
     }
 
     fn load_content_all(
         path: &Path,
         mod_metadata_manager: Arc<ModMetadataManager>,
         for_loader: Loader,
-        for_version: Ustr,
-        skip_paths: FxHashSet<PathBuf>,
-    ) -> Vec<InstanceContentSummary> {
+    for_version: Ustr,
+    skip_paths: FxHashSet<PathBuf>,
+) -> Vec<InstanceContentSummary> {
         log::info!("Loading all content from {:?}", path);
 
         let Ok(directory) = std::fs::read_dir(&path) else {
@@ -712,13 +766,17 @@ impl Instance {
                 continue;
             }
 
-            if let Some(summary) = create_instance_content_summary(&entry.path(), &mod_metadata_manager, for_loader, for_version) {
+            if let Some(summary) =
+                create_instance_content_summary(&entry.path(), &mod_metadata_manager, for_loader, for_version)
+            {
                 summaries.push(summary);
             }
         }
 
         summaries.sort_by(|a, b| {
-            a.content_summary.id.cmp(&b.content_summary.id)
+            a.content_summary
+                .id
+                .cmp(&b.content_summary.id)
                 .then_with(|| lexical_sort::natural_lexical_cmp(&a.filename, &b.filename))
         });
 
@@ -746,7 +804,9 @@ impl Instance {
             }
 
             let mut alternate_path = path.to_path_buf();
-            if let Some(extension) = path.extension() && extension == "disabled" {
+            if let Some(extension) = path.extension()
+                && extension == "disabled"
+            {
                 alternate_path.set_extension("");
             } else {
                 alternate_path.add_extension("disabled");
@@ -754,10 +814,14 @@ impl Instance {
 
             let check_alternative = !dirty.contains(&*alternate_path);
 
-            if let Some(summary) = create_instance_content_summary(&path, &mod_metadata_manager, for_loader, for_version) {
+            if let Some(summary) =
+                create_instance_content_summary(&path, &mod_metadata_manager, for_loader, for_version)
+            {
                 summaries.push(summary);
             } else if check_alternative {
-                if let Some(summary) = create_instance_content_summary(&alternate_path, &mod_metadata_manager, for_loader, for_version) {
+                if let Some(summary) =
+                    create_instance_content_summary(&alternate_path, &mod_metadata_manager, for_loader, for_version)
+                {
                     summaries.push(summary);
                 }
             }
@@ -774,7 +838,9 @@ impl Instance {
         }
 
         summaries.sort_by(|a, b| {
-            a.content_summary.id.cmp(&b.content_summary.id)
+            a.content_summary
+                .id
+                .cmp(&b.content_summary.id)
                 .then_with(|| lexical_sort::natural_lexical_cmp(&a.filename, &b.filename))
         });
 
@@ -791,7 +857,9 @@ impl Instance {
 
         let info_path: Arc<Path> = path.join("info_v1.json").into();
 
-        let instance_info = if !info_path.exists() && let Some(fallback) = launcher_import::try_load_from_other_launcher_formats(&path) {
+        let mut instance_info = if !info_path.exists()
+            && let Some(fallback) = launcher_import::try_load_from_other_launcher_formats(&path)
+        {
             Persistent::load_or(info_path.clone(), fallback)
         } else {
             Persistent::try_load(info_path.clone())?
@@ -804,12 +872,12 @@ impl Instance {
         let saves_path = dot_minecraft_path.join("saves");
         let server_dat_path = dot_minecraft_path.join("servers.dat");
 
+        let is_server = instance_info.get().server.is_some();
         let content_state = enum_map::EnumMap::from_fn(|content_type: ContentFolder| {
-            ContentFolderState::new(dot_minecraft_path.join(content_type.folder_name()).into())
+            ContentFolderState::new(content_folder_path(&dot_minecraft_path, content_type, is_server).into())
         });
 
-        let icon_path = path.join("icon.png");
-        let icon = std::fs::read(icon_path).ok().map(|v| v.into());
+        let icon = read_icon(&path);
 
         Ok(Self {
             id: InstanceID::dangling(),
@@ -843,6 +911,9 @@ impl Instance {
             frozen_mods_snapshot: None,
             temporary_mod_files: Vec::new(),
             content_state,
+
+            rename_folder_when_stopped: false,
+            delete_when_stopped: false,
         })
     }
 
@@ -871,7 +942,13 @@ impl Instance {
         }
     }
 
-    pub fn mark_content_dirty(&mut self, backend: &Arc<BackendState>, content_folder: ContentFolder, mut changes: FolderChanges, reload: bool) {
+    pub fn mark_content_dirty(
+        &mut self,
+        backend: &Arc<BackendState>,
+        content_folder: ContentFolder,
+        mut changes: FolderChanges,
+        reload: bool,
+    ) {
         if changes.is_empty() {
             return;
         }
@@ -954,9 +1031,8 @@ impl Instance {
 
     pub fn playtime(&mut self) -> InstancePlaytime {
         let stats = self.stats.get().clone();
-        let current_session_secs = self.session_started_at
-            .map(|started_at| started_at.elapsed().as_secs())
-            .unwrap_or(0);
+        let current_session_secs =
+            self.session_started_at.map(|started_at| started_at.elapsed().as_secs()).unwrap_or(0);
 
         InstancePlaytime {
             total_secs: stats.total_playtime_secs.saturating_add(current_session_secs),
@@ -969,12 +1045,28 @@ impl Instance {
         self.session_started_at.is_some()
     }
 
+    /// Whether nothing is running from the instance's folder, so it can be moved or swapped about.
+    /// A launch in progress counts as running, since it's already working in the folder.
+    pub fn is_stopped(&self) -> bool {
+        self.processes.is_empty()
+            && self.closing_processes.is_empty()
+            && !self.launch_keepalive.as_ref().is_some_and(|keepalive| keepalive.is_alive())
+    }
+
+    /// The name of the instance's folder, which differs from `name` while a rename is waiting for
+    /// the instance to stop.
+    pub fn folder_name(&self) -> Option<&str> {
+        self.root_path.file_name().and_then(|name| name.to_str())
+    }
+
     pub fn status(&self) -> InstanceStatus {
         if !self.processes.is_empty() {
             InstanceStatus::Running
         } else if !self.closing_processes.is_empty() {
             InstanceStatus::Stopping
-        } else if let Some(keepalive) = &self.launch_keepalive && keepalive.is_alive() {
+        } else if let Some(keepalive) = &self.launch_keepalive
+            && keepalive.is_alive()
+        {
             InstanceStatus::Launching
         } else {
             InstanceStatus::NotRunning
@@ -1006,6 +1098,213 @@ impl Instance {
             self.root_path.clone()
         }
     }
+
+    /// While an instance is running the real mods folder is stashed at
+    /// `original_mods/` and the live `mods/` folder is a throwaway copy that is
+    /// wiped and replaced by `original_mods/` when the instance stops (see
+    /// [`BackendState::restore_mods_folder_if_stopped`]). Edits applied only to
+    /// the live folder are therefore lost on stop. This returns the backup
+    /// directory so edits can be mirrored there and survive the restore.
+    pub fn frozen_mods_backup_dir(&self) -> Option<PathBuf> {
+        if !self.frozen_mods_folder {
+            return None;
+        }
+        let dir = self.root_path.join("original_mods");
+        dir.is_dir().then_some(dir)
+    }
+
+    /// Maps a path inside the live mods folder to its counterpart inside the
+    /// `original_mods/` backup, when the mods folder is frozen.
+    pub fn frozen_mods_backup_path(&self, live_path: &Path) -> Option<PathBuf> {
+        let backup_dir = self.frozen_mods_backup_dir()?;
+        let mods_dir = &self.content_state[ContentFolder::Mods].path;
+        let relative = live_path.strip_prefix(mods_dir).ok()?;
+        Some(backup_dir.join(relative))
+    }
+
+    /// Replaces the cached mods summaries after in-place edits made while the
+    /// folder is frozen (instance running), bumping the generation, reassigning
+    /// content ids, and notifying the frontend. While frozen the live folder is
+    /// not re-read from disk, so edits must update the cache directly.
+    fn refresh_frozen_mods_summaries(
+        &mut self,
+        backend: &Arc<BackendState>,
+        mut summaries: Vec<InstanceContentSummary>,
+    ) {
+        self.content_generation = self.content_generation.wrapping_add(1);
+        let generation = self.content_generation;
+        for (index, summary) in summaries.iter_mut().enumerate() {
+            summary.id = InstanceContentID { index, generation };
+        }
+        let summaries: Arc<[InstanceContentSummary]> = summaries.into();
+        let state = &mut self.content_state[ContentFolder::Mods];
+        state.generation = generation;
+        state.summaries = Some(summaries.clone());
+        backend.send.send(MessageToFrontend::InstanceContentUpdated {
+            id: self.id,
+            content_folder: ContentFolder::Mods,
+            content: summaries,
+        });
+    }
+
+    /// Removes the given content ids from the cached mods summaries. Used after
+    /// mirroring deletions to the backup folder while the instance is running.
+    pub fn remove_frozen_mods_summaries(
+        &mut self,
+        backend: &Arc<BackendState>,
+        removed: &FxHashSet<InstanceContentID>,
+    ) {
+        let Some(summaries) = self.content_state[ContentFolder::Mods].summaries.as_ref() else {
+            return;
+        };
+        let remaining: Vec<InstanceContentSummary> =
+            summaries.iter().filter(|summary| !removed.contains(&summary.id)).cloned().collect();
+        self.refresh_frozen_mods_summaries(backend, remaining);
+    }
+
+    /// Applies enabled/path updates to the cached mods summaries after toggles
+    /// applied while the instance is running.
+    pub fn apply_frozen_mod_toggles(
+        &mut self,
+        backend: &Arc<BackendState>,
+        toggles: &FxHashMap<InstanceContentID, (bool, Arc<Path>)>,
+    ) {
+        let Some(summaries) = self.content_state[ContentFolder::Mods].summaries.as_ref() else {
+            return;
+        };
+        let mut summaries: Vec<InstanceContentSummary> = summaries.to_vec();
+        for summary in &mut summaries {
+            if let Some((enabled, new_path)) = toggles.get(&summary.id) {
+                summary.enabled = *enabled;
+                summary.path = new_path.clone();
+            }
+        }
+        self.refresh_frozen_mods_summaries(backend, summaries);
+    }
+
+    /// Re-reads what the auxiliary files say about the cached mods summaries, after some of them
+    /// were edited while the instance is running. `live_aux_paths` are the files as the summaries
+    /// name them in the live mods folder; while frozen the real ones are in the `original_mods/`
+    /// backup, which is where they're read from.
+    pub fn refresh_frozen_mods_aux(&mut self, backend: &Arc<BackendState>, live_aux_paths: &FxHashSet<PathBuf>) {
+        let Some(summaries) = self.content_state[ContentFolder::Mods].summaries.as_ref() else {
+            return;
+        };
+        let mut summaries: Vec<InstanceContentSummary> = summaries.to_vec();
+        for summary in &mut summaries {
+            let Some(live_aux_path) = crate::fs::pandora_aux_path_for_content(summary) else {
+                continue;
+            };
+            if !live_aux_paths.contains(&live_aux_path) {
+                continue;
+            }
+            let aux_path = self.frozen_mods_backup_path(&live_aux_path).unwrap_or(live_aux_path);
+            let aux: AuxiliaryContentMeta = crate::fs::read_json(&aux_path).unwrap_or_default();
+            summary.disabled_children = Arc::new(aux.disabled_children);
+            summary.label = aux.label;
+            summary.child_labels = Arc::new(aux.child_labels);
+        }
+        self.refresh_frozen_mods_summaries(backend, summaries);
+    }
+
+    /// Rebuilds the cached mods summaries from the `original_mods/` backup (the persistent
+    /// logical set while the instance is running) and notifies the frontend. Used after
+    /// mirroring an install/edit into the backup so newly added mods show up live, since the
+    /// live mods folder isn't re-read from disk while frozen. Paths are remapped back onto the
+    /// live mods dir so later edits map to the backup correctly.
+    pub fn reload_frozen_mods_from_backup(&mut self, backend: &Arc<BackendState>) {
+        let Some(backup_dir) = self.frozen_mods_backup_dir() else {
+            return;
+        };
+        let mods_dir = self.content_state[ContentFolder::Mods].path.clone();
+        let config = self.configuration.get();
+        let for_loader = config.loader;
+        let for_version = config.minecraft_version;
+
+        let skip_paths: FxHashSet<PathBuf> = self
+            .temporary_mod_files
+            .iter()
+            .map(|file| backup_dir.join(file.path.strip_prefix(&mods_dir).unwrap_or(file.path.as_path())))
+            .collect();
+        let mut summaries = Self::load_content_all(
+            &backup_dir,
+            backend.mod_metadata_manager.clone(),
+            for_loader,
+            for_version,
+            skip_paths,
+        );
+        for summary in &mut summaries {
+            if let Ok(relative) = summary.path.strip_prefix(&backup_dir) {
+                summary.path = mods_dir.join(relative).into();
+            }
+        }
+        self.refresh_frozen_mods_summaries(backend, summaries);
+    }
+}
+
+/// The icon file names an instance folder may hold, in the order they win if
+/// somehow both are present. A GIF is listed after PNG so an existing PNG keeps
+/// being used until it is explicitly replaced.
+pub const ICON_FILE_NAMES: &[&str] = &["icon.png", "icon.gif"];
+
+/// The image formats an icon may be stored in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum IconFormat {
+    Png,
+    Gif,
+}
+
+impl IconFormat {
+    /// The file name this format is stored under, or `None` if the bytes are
+    /// something we don't accept. Callers check this before writing anything, so
+    /// an unsupported file is refused rather than saved as a broken icon.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        match image::guess_format(bytes).ok()? {
+            image::ImageFormat::Png => Some(Self::Png),
+            image::ImageFormat::Gif => Some(Self::Gif),
+            _ => None,
+        }
+    }
+
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::Png => "icon.png",
+            Self::Gif => "icon.gif",
+        }
+    }
+
+    /// Removes whichever icon files are present except the one being written, so
+    /// a folder never carries two icons that disagree.
+    pub fn clear_others(self, root: &Path) {
+        for name in ICON_FILE_NAMES {
+            if *name != self.file_name() {
+                let path = root.join(name);
+                if path.exists() {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+    }
+}
+
+/// Reads an instance's icon, whichever format it was saved in.
+pub fn read_icon(root: &Path) -> Option<UniqueBytes> {
+    for name in ICON_FILE_NAMES {
+        if let Ok(bytes) = std::fs::read(root.join(name)) {
+            return Some(bytes.into());
+        }
+    }
+    None
+}
+
+/// Removes every icon file from an instance folder.
+pub fn clear_icon(root: &Path) {
+    for name in ICON_FILE_NAMES {
+        let path = root.join(name);
+        if path.exists() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 fn unix_time_ms_now() -> Option<i64> {
@@ -1013,7 +1312,12 @@ fn unix_time_ms_now() -> Option<i64> {
     i64::try_from(duration.as_millis()).ok()
 }
 
-fn create_instance_content_summary(path: &Path, mod_metadata_manager: &Arc<ModMetadataManager>, for_loader: Loader, for_version: Ustr) -> Option<InstanceContentSummary> {
+fn create_instance_content_summary(
+    path: &Path,
+    mod_metadata_manager: &Arc<ModMetadataManager>,
+    for_loader: Loader,
+    for_version: Ustr,
+) -> Option<InstanceContentSummary> {
     if !path.is_file() {
         // Special case for loading a resourcepack folder
         if let Ok(pack_mcmeta_bytes) = std::fs::read(path.join("pack.mcmeta")) {
@@ -1029,7 +1333,10 @@ fn create_instance_content_summary(path: &Path, mod_metadata_manager: &Arc<ModMe
     if filename.starts_with(".pandora.") {
         return None;
     }
-    let enabled = if filename.ends_with(".jar.disabled") || filename.ends_with(".mrpack.disabled") || filename.ends_with(".zip.disabled") {
+    let enabled = if filename.ends_with(".jar.disabled")
+        || filename.ends_with(".mrpack.disabled")
+        || filename.ends_with(".zip.disabled")
+    {
         false
     } else if filename.ends_with(".jar") || filename.ends_with(".mrpack") || filename.ends_with(".zip") {
         true
@@ -1050,7 +1357,10 @@ fn create_instance_content_summary(path: &Path, mod_metadata_manager: &Arc<ModMe
         if let Ok(modified) = metadata.modified() {
             time = time.max(modified);
         }
-        time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis().min(u64::MAX as u128) as u64
+        time.duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .min(u64::MAX as u128) as u64
     } else {
         0
     };
@@ -1058,7 +1368,7 @@ fn create_instance_content_summary(path: &Path, mod_metadata_manager: &Arc<ModMe
     let summary = mod_metadata_manager.get_file(&mut file, metadata, path.extension());
 
     let filename_without_disabled = if !enabled {
-        &filename[..filename.len()-".disabled".len()]
+        &filename[..filename.len() - ".disabled".len()]
     } else {
         filename
     };
@@ -1070,19 +1380,29 @@ fn create_instance_content_summary(path: &Path, mod_metadata_manager: &Arc<ModMe
     let filename_hash = hasher.finish();
 
     let content_source = mod_metadata_manager.read_content_sources().get(&summary.hash);
+    let summary = mod_metadata_manager.with_remote_icon(summary, &content_source);
 
-    let lowercase_search_keys = summary.id.as_ref().map(lowercase_arc).into_iter()
+    let lowercase_search_keys = summary
+        .id
+        .as_ref()
+        .map(lowercase_arc)
+        .into_iter()
         .chain(summary.name.as_ref().map(lowercase_arc).into_iter())
         .chain(std::iter::once(lowercase_arc(&filename)))
         .collect();
 
-    let disabled_children = read_disabled_children_for(&summary, path).unwrap_or_default();
+    let aux = read_aux_for(&summary, path).unwrap_or_default();
 
-    let update_status = mod_metadata_manager.updates.read().get(&ContentUpdateKey {
-        hash: summary.hash,
-        loader: for_loader,
-        version: for_version,
-    }).map(ContentUpdateAction::to_status).unwrap_or(ContentUpdateStatus::Unknown);
+    let update_status = mod_metadata_manager
+        .updates
+        .read()
+        .get(&ContentUpdateKey {
+            hash: summary.hash,
+            loader: for_loader,
+            version: for_version,
+        })
+        .map(ContentUpdateAction::to_status)
+        .unwrap_or(ContentUpdateStatus::Unknown);
 
     Some(InstanceContentSummary {
         content_summary: summary,
@@ -1096,8 +1416,41 @@ fn create_instance_content_summary(path: &Path, mod_metadata_manager: &Arc<ModMe
         enabled,
         content_source,
         update: ContentUpdateContext::new(update_status, for_loader, for_version.as_str()),
-        disabled_children: Arc::new(disabled_children),
+        disabled_children: Arc::new(aux.disabled_children),
+        label: aux.label,
+        child_labels: Arc::new(aux.child_labels),
     })
+}
+
+/// Where a content folder is inside an instance's `.minecraft`. A server reads datapacks from its
+/// world, which `level-name` in server.properties names; everything else is a folder of its own.
+pub(crate) fn content_folder_path(dot_minecraft: &Path, folder: ContentFolder, is_server: bool) -> PathBuf {
+    match folder {
+        ContentFolder::Datapacks if is_server => dot_minecraft.join(server_level_name(dot_minecraft)).join("datapacks"),
+        folder => dot_minecraft.join(folder.folder_name()),
+    }
+}
+
+/// The folder a server keeps its world in. Anything but a plain folder name is ignored, since the
+/// server itself would put the world somewhere the launcher shouldn't be writing.
+pub(crate) fn server_level_name(dot_minecraft: &Path) -> String {
+    let contents = std::fs::read_to_string(dot_minecraft.join("server.properties")).unwrap_or_default();
+    let level_name = schema::server::parse_server_properties(&contents)
+        .into_iter()
+        .find(|property| &*property.key == "level-name")
+        .map(|property| property.value.trim().to_string());
+    match level_name {
+        Some(name)
+            if !name.is_empty()
+                && name != "."
+                && name != ".."
+                && !name.contains(['/', '\\'])
+                && !name.contains(':') =>
+        {
+            name
+        },
+        _ => "world".into(),
+    }
 }
 
 fn lowercase_arc(s: &Arc<str>) -> Arc<str> {
@@ -1109,12 +1462,22 @@ fn lowercase_arc(s: &Arc<str>) -> Arc<str> {
     }
 }
 
-fn try_load_resourcepack_folder(pack_mcmeta_bytes: &[u8], pack_png_bytes: Option<&[u8]>, path: &Path) -> Option<InstanceContentSummary> {
+fn try_load_resourcepack_folder(
+    pack_mcmeta_bytes: &[u8],
+    pack_png_bytes: Option<&[u8]>,
+    path: &Path,
+) -> Option<InstanceContentSummary> {
     let Some(filename) = path.file_name().and_then(|s| s.to_str()) else {
         return None;
     };
 
-    let summary = ModMetadataManager::create_resource_pack(pack_mcmeta_bytes, pack_png_bytes)?;
+    let summary = ModMetadataManager::create_resource_pack(
+        pack_mcmeta_bytes,
+        pack_png_bytes,
+        path.join("assets").is_dir(),
+        path.join("data").is_dir(),
+    )?;
+    let label = read_aux_for(&summary, path).map(|aux| aux.label).unwrap_or_default();
 
     let mut hasher = DefaultHasher::new();
     filename.hash(&mut hasher);
@@ -1122,7 +1485,11 @@ fn try_load_resourcepack_folder(pack_mcmeta_bytes: &[u8], pack_png_bytes: Option
 
     let filename: Arc<str> = filename.into();
 
-    let lowercase_search_keys = summary.id.as_ref().map(lowercase_arc).into_iter()
+    let lowercase_search_keys = summary
+        .id
+        .as_ref()
+        .map(lowercase_arc)
+        .into_iter()
         .chain(summary.name.as_ref().map(lowercase_arc).into_iter())
         .chain(std::iter::once(lowercase_arc(&filename)))
         .collect();
@@ -1140,16 +1507,14 @@ fn try_load_resourcepack_folder(pack_mcmeta_bytes: &[u8], pack_png_bytes: Option
         content_source: schema::content::ContentSource::Manual,
         update: ContentUpdateContext::new(ContentUpdateStatus::ManualInstall, Loader::Vanilla, ""),
         disabled_children: Default::default(),
+        label,
+        child_labels: Default::default(),
     });
 }
 
-fn read_disabled_children_for(
-    summary: &ContentSummary,
-    path: &Path,
-) -> Option<AuxDisabledChildren> {
+fn read_aux_for(summary: &ContentSummary, path: &Path) -> Option<AuxiliaryContentMeta> {
     let aux_path = crate::fs::pandora_aux_path(&summary.id, &summary.name, path)?;
-    let aux: AuxiliaryContentMeta = crate::fs::read_json(&aux_path).ok()?;
-    Some(aux.disabled_children)
+    crate::fs::read_json(&aux_path).ok()
 }
 
 fn load_world_summary(path: &Path) -> anyhow::Result<InstanceWorldSummary> {
@@ -1175,7 +1540,9 @@ fn load_world_summary(path: &Path) -> anyhow::Result<InstanceWorldSummary> {
 
     let folder = path.file_name().context("Unable to get filename")?.to_string_lossy();
 
-    let subtitle = if let Some(date_time) = chrono::DateTime::from_timestamp_millis(last_played) && last_played > 0 {
+    let subtitle = if let Some(date_time) = chrono::DateTime::from_timestamp_millis(last_played)
+        && last_played > 0
+    {
         let date_time = date_time.with_timezone(&chrono::Local);
         format!("{} ({})", folder, date_time.format("%d/%m/%Y %H:%M")).into()
     } else {
@@ -1260,7 +1627,12 @@ pub(crate) fn add_servers_to_dat(server_dat_path: &Path, servers: &[bridge::inst
     Ok(())
 }
 
-fn load_servers_summary(server_dat_path: &Path, backend: &Arc<BackendState>, version: Ustr, instance: InstanceID) -> anyhow::Result<Vec<InstanceServerSummary>> {
+fn load_servers_summary(
+    server_dat_path: &Path,
+    backend: &Arc<BackendState>,
+    version: Ustr,
+    instance: InstanceID,
+) -> anyhow::Result<Vec<InstanceServerSummary>> {
     let raw = std::fs::read(server_dat_path)?;
 
     let mut nbt_data = raw.as_slice();
@@ -1301,7 +1673,10 @@ fn load_servers_summary(server_dat_path: &Path, backend: &Arc<BackendState>, ver
             && let Some(icon) = &status.favicon
             && let Some(base64) = icon.strip_prefix("data:image/png;base64,")
         {
-            base64::engine::general_purpose::STANDARD.decode(base64.replace('\n', "")).map(UniqueBytes::from).ok()
+            base64::engine::general_purpose::STANDARD
+                .decode(base64.replace('\n', ""))
+                .map(UniqueBytes::from)
+                .ok()
         } else {
             None
         };

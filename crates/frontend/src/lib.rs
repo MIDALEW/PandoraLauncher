@@ -1,35 +1,47 @@
 #![deny(unused_must_use)]
 
 use std::{
-    borrow::Cow, path::{Path, PathBuf}, sync::{Arc, atomic::AtomicBool}
+    borrow::Cow,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock, atomic::AtomicBool},
 };
 
 use bridge::{
-    handle::{BackendHandle, FrontendReceiver}, quit::QuitCoordinator}
-;
+    handle::{BackendHandle, FrontendHandle, FrontendReceiver},
+    message::MessageToFrontend,
+    quit::QuitCoordinator,
+};
 use gpui::*;
 use gpui_component::{
-    Root, StyledExt, WindowExt, notification::{Notification, NotificationType}
+    Root, StyledExt, WindowExt,
+    notification::{Notification, NotificationType},
 };
 use indexmap::IndexMap;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 
 use crate::{
     entity::{
-        DataEntities, PanicMessages, account::AccountEntries, instance::InstanceEntries, metadata::FrontendMetadata, server::{ServerInstances, ServerFiles, ServerLogs}
-    }, interface_config::InterfaceConfig, processor::Processor, root::{LauncherRoot, LauncherRootGlobal}
+        DataEntities, PanicMessages, account::AccountEntries, instance::InstanceEntries, metadata::FrontendMetadata,
+    },
+    game_output::GameOutputRoot,
+    interface_config::InterfaceConfig,
+    processor::Processor,
+    root::{LauncherRoot, LauncherRootGlobal},
 };
 
 pub mod browser;
 
 pub mod component;
 pub mod data_asset_loader;
+#[cfg(test)]
+mod descender_tests;
 pub mod entity;
 pub mod game_output;
-pub mod modals;
-pub mod pages;
 pub mod icon;
 pub mod interface_config;
+pub mod modals;
+pub mod pages;
+pub mod pixel_font;
 pub mod png_render_cache;
 pub mod processor;
 pub mod root;
@@ -68,12 +80,19 @@ pub fn start(
     panic_message: Arc<RwLock<Option<String>>>,
     deadlock_message: Arc<RwLock<Option<String>>>,
     backend_handle: BackendHandle,
+    frontend_handle: FrontendHandle,
     mut recv: FrontendReceiver,
     quit_coordinator: QuitCoordinator,
 ) {
     let http_client = Arc::new(reqwest_client::ReqwestClient::user_agent(&*schema::USER_AGENT).unwrap());
 
-    gpui_platform::application().with_http_client(http_client).with_assets(Assets).run(move |cx: &mut App| {
+    let application = gpui_platform::application().with_http_client(http_client).with_assets(Assets);
+
+    // Opening the launcher again while it's running goes through the socket everywhere but on
+    // macOS, which hands the running app the reopen instead of starting it a second time
+    application.on_reopen(move |_| frontend_handle.send(MessageToFrontend::OpenOrFocusMainWindow));
+
+    application.run(move |cx: &mut App| {
         let _ = cx.text_system().add_fonts(vec![
             Assets.load("fonts/inter/Inter-Regular.ttf").unwrap().unwrap(),
             Assets.load("fonts/roboto-mono/RobotoMono-Regular.ttf").unwrap().unwrap(),
@@ -99,7 +118,8 @@ pub fn start(
         cx.on_app_quit(|cx| {
             InterfaceConfig::force_save(cx);
             async {}
-        }).detach();
+        })
+        .detach();
 
         let main_window_hidden = Arc::new(AtomicBool::new(false));
 
@@ -107,33 +127,18 @@ pub fn start(
             let main_window_hidden = main_window_hidden.clone();
             let quit_coordinator = quit_coordinator.clone();
             move |cx, _window| {
-                if main_window_hidden.load(std::sync::atomic::Ordering::SeqCst) {
-                    return;
+                // The main window is hidden while a game runs to get it out of the way,
+                // so a window closing at that point isn't the user closing the launcher
+                if !main_window_hidden.load(std::sync::atomic::Ordering::SeqCst)
+                    && InterfaceConfig::get(cx).quit_on_main_closed
+                {
+                    close_windows_beside_the_main_window(cx);
                 }
 
-                let windows = cx.windows();
-
-                let config = InterfaceConfig::get(cx);
-                if config.quit_on_main_closed {
-                    for window in &windows {
-                        let is_main = window.read(cx, |window: Entity<Root>, cx| {
-                            window.read(cx).view().clone().downcast::<LauncherRoot>().is_ok()
-                        }).unwrap_or(false);
-                        if is_main {
-                            return;
-                        }
-                    }
-
-                    for window in &windows {
-                        _ = window.update(cx, |_, window, _| {
-                            window.remove_window();
-                        });
-                    }
-                }
-
-                quit_coordinator.set_can_quit(windows.is_empty());
+                sync_quit_state(&quit_coordinator, &main_window_hidden, cx);
             }
-        }).detach();
+        })
+        .detach();
 
         cx.bind_keys([
             KeyBinding::new("secondary-q", Quit, None),
@@ -142,39 +147,27 @@ pub fn start(
             KeyBinding::new("secondary-[", Backwards, None),
             KeyBinding::new("secondary-]", Forwards, None),
             KeyBinding::new("enter", Confirm, None),
+            KeyBinding::new("secondary-c", game_output::CopySelection, None),
+            KeyBinding::new("secondary-a", game_output::SelectAll, None),
         ]);
 
-        cx.on_action(|_: &Quit, cx| {
-            for window in cx.windows() {
-                _ = window.update(cx, |_, window, _| {
-                    window.remove_window();
-                });
-            }
-        });
+        cx.on_action(|_: &Quit, cx| quit(cx));
 
         let instances = cx.new(|_| InstanceEntries {
             entries: IndexMap::new(),
         });
         let metadata = cx.new(|_| FrontendMetadata::new(backend_handle.clone()));
-        let servers = cx.new(|_| ServerInstances {
-            entries: IndexMap::new(),
-        });
-        let server_logs = cx.new(|_| ServerLogs::new());
-        let server_files = cx.new(|_| ServerFiles::new());
         let accounts = cx.new(|_| AccountEntries::default());
         let data = DataEntities {
             instances,
             metadata,
             backend_handle,
             accounts,
-            servers,
-            server_logs,
-            server_files,
             theme_folder: theme_folder.into(),
             panic_messages: Arc::new(PanicMessages {
                 panic_message,
                 deadlock_message,
-            })
+            }),
         };
 
         let mut processor = Processor::new(data.clone(), main_window_hidden, quit_coordinator);
@@ -189,98 +182,240 @@ pub fn start(
                     processor.process(message, cx);
                 });
             }
-        }).detach();
+        })
+        .detach();
     });
+}
+
+/// Closes every window, after which the launcher exits as soon as no game or server needs it.
+pub(crate) fn quit(cx: &mut App) {
+    for window in cx.windows() {
+        _ = window.update(cx, |_, window, _| {
+            window.remove_window();
+        });
+    }
+}
+
+// Global storage for the game output window handle.
+// This avoids the "window already on the stack" panic when trying to find
+// an existing game output window by iterating all windows.
+static GAME_OUTPUT_WINDOW: OnceLock<Mutex<Option<AnyWindowHandle>>> = OnceLock::new();
+
+/// Whether a window is one the user is driving the launcher through, as opposed to a
+/// game output window. A game output window is a log tail for a process, so it isn't a
+/// reason to keep the launcher running on its own.
+fn is_game_output_window(window: AnyWindowHandle, cx: &App) -> bool {
+    window
+        .read(cx, |root: Entity<Root>, cx| {
+            root.read(cx).view().clone().downcast::<GameOutputRoot>().is_ok()
+        })
+        .unwrap_or(false)
+}
+
+/// Stores the handle of the currently open game output window, if any.
+pub fn set_game_output_window(handle: AnyWindowHandle) {
+    let mutex = GAME_OUTPUT_WINDOW.get_or_init(|| Mutex::new(None::<AnyWindowHandle>));
+    mutex.lock().replace(handle);
+}
+
+/// Clears the stored game output window handle.
+pub fn clear_game_output_window() {
+    if let Some(mutex) = GAME_OUTPUT_WINDOW.get() {
+        let _ = mutex.lock().take();
+    }
+}
+
+/// Returns the handle of the currently open game output window, if any.
+pub fn get_game_output_window() -> Option<AnyWindowHandle> {
+    GAME_OUTPUT_WINDOW.get().and_then(|mutex| mutex.lock().map(|guard| guard.clone()))
+}
+
+/// Recomputes the frontend's half of the quit barrier from the windows that are open.
+///
+/// This is derived from the window set rather than pushed as windows open and close,
+/// because every party has to agree before the launcher exits: the backend says no
+/// processes are left running and the frontend says there's nothing left to drive it
+/// through. The two are told apart by a single bit, so a window closing used to be able
+/// to clear that bit on behalf of a window that was still open.
+///
+/// A main window that's been hidden counts as a window to stay up for even though it
+/// isn't in the set. The launcher still owes it back, and the backend learns a game has
+/// ended in the same tick it offers to quit, so a bit set here while the window is
+/// hidden would let the launcher exit instead of putting the window back.
+pub fn sync_quit_state(quit_coordinator: &QuitCoordinator, main_window_hidden: &AtomicBool, cx: &App) {
+    let main_window_is_still_owed = main_window_hidden.load(std::sync::atomic::Ordering::SeqCst);
+
+    let still_driving_the_launcher =
+        main_window_is_still_owed || cx.windows().into_iter().any(|window| !is_game_output_window(window, cx));
+
+    quit_coordinator.set_can_quit(!still_driving_the_launcher);
+}
+
+/// Closes every window that isn't the main window, for the setting where closing the
+/// launcher means quitting it outright. Does nothing while the main window is still up,
+/// since that's the window the user is closing to trigger this.
+fn close_windows_beside_the_main_window(cx: &mut App) {
+    let windows = cx.windows();
+
+    for window in &windows {
+        let is_main = window
+            .read(cx, |root: Entity<Root>, cx| {
+                root.read(cx).view().clone().downcast::<LauncherRoot>().is_ok()
+            })
+            .unwrap_or(false);
+        if is_main {
+            return;
+        }
+    }
+
+    for window in &windows {
+        _ = window.update(cx, |_, window, _| {
+            window.remove_window();
+        });
+    }
+}
+
+/// Reads a window's position and size back out of the config for opening it at the same
+/// place again.
+pub fn window_bounds_from_config(bounds: &interface_config::WindowBounds) -> Option<WindowBounds> {
+    match bounds {
+        interface_config::WindowBounds::Inherit => None,
+        interface_config::WindowBounds::Windowed { x, y, w, h } => {
+            Some(WindowBounds::Windowed(Bounds::new(Point::new(px(*x), px(*y)), Size::new(px(*w), px(*h)))))
+        },
+        interface_config::WindowBounds::Maximized { x, y, w, h } => Some(WindowBounds::Maximized(Bounds::new(
+            Point::new(px(*x), px(*y)),
+            Size::new(px(*w), px(*h)),
+        ))),
+        interface_config::WindowBounds::Fullscreen { x, y, w, h } => Some(WindowBounds::Fullscreen(Bounds::new(
+            Point::new(px(*x), px(*y)),
+            Size::new(px(*w), px(*h)),
+        ))),
+    }
+}
+
+/// Records a window's position and size as it changes, so reopening it lands where the user
+/// left it. Each window gets its own slot in the config, since they are sized independently
+/// and neither should follow the other.
+fn observe_window_bounds<T: 'static>(
+    window: &mut Window,
+    cx: &mut Context<T>,
+    get: fn(&InterfaceConfig) -> interface_config::WindowBounds,
+    set: fn(&mut InterfaceConfig, interface_config::WindowBounds),
+) {
+    cx.observe_window_bounds(window, move |_, window, cx| {
+        let origin = window.bounds().origin;
+        let size = window.viewport_size();
+        let new_bounds = (
+            origin.x.to_f64() as f32,
+            origin.y.to_f64() as f32,
+            size.width.to_f64() as f32,
+            size.height.to_f64() as f32,
+        );
+
+        let old_window_bounds = get(InterfaceConfig::get(cx));
+        let old_bounds = match old_window_bounds {
+            interface_config::WindowBounds::Inherit => new_bounds,
+            interface_config::WindowBounds::Windowed { x, y, w, h } => (x, y, w, h),
+            interface_config::WindowBounds::Maximized { x, y, w, h } => (x, y, w, h),
+            interface_config::WindowBounds::Fullscreen { x, y, w, h } => (x, y, w, h),
+        };
+
+        // Maximizing and unmaximizing keep the windowed bounds rather than the screen's,
+        // so restoring returns to the size the window was actually left at
+        let new_window_bounds = if window.is_fullscreen() {
+            interface_config::WindowBounds::Fullscreen {
+                x: old_bounds.0,
+                y: old_bounds.1,
+                w: old_bounds.2,
+                h: old_bounds.3,
+            }
+        } else if window.is_maximized() {
+            interface_config::WindowBounds::Maximized {
+                x: old_bounds.0,
+                y: old_bounds.1,
+                w: old_bounds.2,
+                h: old_bounds.3,
+            }
+        } else {
+            interface_config::WindowBounds::Windowed {
+                x: new_bounds.0,
+                y: new_bounds.1,
+                w: new_bounds.2,
+                h: new_bounds.3,
+            }
+        };
+
+        if new_window_bounds != old_window_bounds {
+            set(InterfaceConfig::get_mut(cx), new_window_bounds);
+        }
+    })
+    .detach();
+}
+
+fn main_window_bounds(config: &InterfaceConfig) -> interface_config::WindowBounds {
+    config.main_window_bounds.clone()
+}
+
+fn set_main_window_bounds(config: &mut InterfaceConfig, bounds: interface_config::WindowBounds) {
+    config.main_window_bounds = bounds;
+}
+
+/// Keeps the game output window's position and size, which is its own slot in the config
+/// rather than a share of the launcher's.
+pub fn observe_game_output_window_bounds<T: 'static>(window: &mut Window, cx: &mut Context<T>) {
+    observe_window_bounds(window, cx, game_output_window_bounds, set_game_output_window_bounds);
+}
+
+fn game_output_window_bounds(config: &InterfaceConfig) -> interface_config::WindowBounds {
+    config.game_output_window_bounds.clone()
+}
+
+fn set_game_output_window_bounds(config: &mut InterfaceConfig, bounds: interface_config::WindowBounds) {
+    config.game_output_window_bounds = bounds;
 }
 
 pub fn open_main_window(data: &DataEntities, cx: &mut App) -> AnyWindowHandle {
     let config = InterfaceConfig::get(cx);
 
-    let window_bounds = match config.main_window_bounds {
-        interface_config::WindowBounds::Inherit => None,
-        interface_config::WindowBounds::Windowed { x, y, w, h } => {
-            Some(WindowBounds::Windowed(Bounds::new(Point::new(px(x), px(y)), Size::new(px(w), px(h)))))
-        },
-        interface_config::WindowBounds::Maximized { x, y, w, h } => {
-            Some(WindowBounds::Maximized(Bounds::new(Point::new(px(x), px(y)), Size::new(px(w), px(h)))))
-        },
-        interface_config::WindowBounds::Fullscreen { x, y, w, h } => {
-            Some(WindowBounds::Fullscreen(Bounds::new(Point::new(px(x), px(y)), Size::new(px(w), px(h)))))
-        },
-    };
+    let window_bounds = window_bounds_from_config(&config.main_window_bounds);
 
     let use_custom_titlebar = !config.use_os_titlebar;
     crate::root::set_should_render_custom_titlebar(use_custom_titlebar);
-    let handle = cx.open_window(
-        WindowOptions {
-            app_id: Some("PandoraLauncher".into()),
-            window_min_size: Some(size(px(480.0), px(270.0))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Pandora Launcher".into()),
-                appears_transparent: use_custom_titlebar,
+    let handle = cx
+        .open_window(
+            WindowOptions {
+                app_id: Some("PandoraLauncher".into()),
+                window_min_size: Some(size(px(480.0), px(270.0))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Pandora Launcher".into()),
+                    appears_transparent: use_custom_titlebar,
+                    ..Default::default()
+                }),
+                app_owns_titlebar_drag: use_custom_titlebar,
+                window_bounds,
+                window_decorations: Some(if use_custom_titlebar {
+                    WindowDecorations::Client
+                } else {
+                    WindowDecorations::Server
+                }),
                 ..Default::default()
-            }),
-            app_owns_titlebar_drag: use_custom_titlebar,
-            window_bounds,
-            window_decorations: Some(if use_custom_titlebar { WindowDecorations::Client } else { WindowDecorations::Server }),
-            ..Default::default()
-        },
-        |window, cx| {
-            let launcher_root = cx.new(|cx| {
-                cx.observe_window_bounds(window, move |_, window, cx| {
-                    let origin = window.bounds().origin;
-                    let size = window.viewport_size();
-                    let new_bounds = (
-                        origin.x.to_f64() as f32, origin.y.to_f64() as f32,
-                        size.width.to_f64() as f32, size.height.to_f64() as f32
-                    );
+            },
+            |window, cx| {
+                let launcher_root = cx.new(|cx| {
+                    observe_window_bounds(window, cx, main_window_bounds, set_main_window_bounds);
 
-                    let old_window_bounds = InterfaceConfig::get(cx).main_window_bounds.clone();
-                    let old_bounds = match old_window_bounds {
-                        interface_config::WindowBounds::Inherit => new_bounds,
-                        interface_config::WindowBounds::Windowed { x, y, w, h } => (x, y, w, h),
-                        interface_config::WindowBounds::Maximized { x, y, w, h } => (x, y, w, h),
-                        interface_config::WindowBounds::Fullscreen { x, y, w, h } => (x, y, w, h),
-                    };
+                    LauncherRoot::new(&data, window, cx)
+                });
 
-                    let new_window_bounds = if window.is_fullscreen() {
-                        interface_config::WindowBounds::Fullscreen {
-                            x: old_bounds.0,
-                            y: old_bounds.1,
-                            w: old_bounds.2,
-                            h: old_bounds.3
-                        }
-                    } else if window.is_maximized() {
-                        interface_config::WindowBounds::Maximized {
-                            x: old_bounds.0,
-                            y: old_bounds.1,
-                            w: old_bounds.2,
-                            h: old_bounds.3
-                        }
-                    } else {
-                        interface_config::WindowBounds::Windowed {
-                            x: new_bounds.0,
-                            y: new_bounds.1,
-                            w: new_bounds.2,
-                            h: new_bounds.3
-                        }
-                    };
-
-                    if new_window_bounds != old_window_bounds {
-                        InterfaceConfig::get_mut(cx).main_window_bounds = new_window_bounds;
-                    }
-                }).detach();
-
-                LauncherRoot::new(&data, window, cx)
-            });
-
-            DataEntities::init_globals(cx);
-            cx.set_global(LauncherRootGlobal {
-                root: launcher_root.clone(),
-            });
-            cx.new(|cx| Root::new(launcher_root, window, cx))
-        },
-    ).unwrap();
+                DataEntities::init_globals(cx);
+                cx.set_global(LauncherRootGlobal {
+                    root: launcher_root.clone(),
+                });
+                cx.new(|cx| Root::new(launcher_root, window, cx))
+            },
+        )
+        .unwrap();
 
     cx.activate(true);
 
@@ -288,8 +423,14 @@ pub fn open_main_window(data: &DataEntities, cx: &mut App) -> AnyWindowHandle {
 }
 
 pub(crate) fn is_valid_instance_name(name: &str) -> bool {
-    is_single_component_path(name) &&
-    sanitize_filename::is_sanitized_with_options(name, sanitize_filename::OptionsForCheck { windows: true, ..Default::default() })
+    is_single_component_path(name)
+        && sanitize_filename::is_sanitized_with_options(
+            name,
+            sanitize_filename::OptionsForCheck {
+                windows: true,
+                ..Default::default()
+            },
+        )
 }
 
 pub(crate) fn is_single_component_path(path: &str) -> bool {
@@ -320,7 +461,10 @@ pub(crate) fn get_unique_instance_name(original_name: &str, existing_names: &[&s
 
 #[inline]
 pub(crate) fn labelled(label: impl Into<SharedString>, element: impl IntoElement) -> Div {
-    gpui_component::v_flex().gap_0p5().child(div().text_sm().font_medium().child(label.into())).child(element)
+    gpui_component::v_flex()
+        .gap_0p5()
+        .child(div().text_sm().font_medium().child(label.into()))
+        .child(element)
 }
 
 pub(crate) fn open_folder(path: &Path, window: &mut Window, cx: &mut App) {
@@ -331,11 +475,13 @@ pub(crate) fn open_folder(path: &Path, window: &mut Window, cx: &mut App) {
     }
     if is_dir {
         if let Err(err) = open::that_detached(path) {
-            let notification: Notification = (NotificationType::Error, SharedString::new(t::file_system::open_folder::error(err))).into();
+            let notification: Notification =
+                (NotificationType::Error, SharedString::new(t::file_system::open_folder::error(err))).into();
             window.push_notification(notification.autohide(false), cx);
         }
     } else {
-        let notification: Notification = (NotificationType::Error, t::file_system::open_folder::not_a_directory()).into();
+        let notification: Notification =
+            (NotificationType::Error, t::file_system::open_folder::not_a_directory()).into();
         window.push_notification(notification.autohide(false), cx);
     }
 }
@@ -349,5 +495,6 @@ pub fn format_downloads(downloads: u64) -> SharedString {
         t::instance::content::downloads::k((downloads / 10) as f64 / 100.0)
     } else {
         t::instance::content::downloads::n(downloads)
-    }.into()
+    }
+    .into()
 }

@@ -1,22 +1,31 @@
 use bridge::handle::BackendHandle;
 use gpui::{prelude::*, *};
 use gpui_component::{
-    IndexPath, button::{Button, ButtonVariants}, h_flex, select::{Select, SelectDelegate, SelectEvent, SelectItem, SelectState}, table::{DataTable, TableState}, v_flex
+    IndexPath,
+    button::{Button, ButtonVariants},
+    h_flex,
+    select::{Select, SelectDelegate, SelectEvent, SelectItem, SelectState},
+    table::{DataTable, TableState},
+    v_flex,
 };
 use strum::IntoEnumIterator;
 
 use crate::{
-    component::{instance_list::InstanceList, named_dropdown::{NamedDropdown, NamedDropdownItem}, server_list::ServerList},
+    component::{
+        instance_list::InstanceList,
+        named_dropdown::{NamedDropdown, NamedDropdownItem},
+        server_list::ServerList,
+    },
     entity::{DataEntities, instance::InstanceEntries, metadata::FrontendMetadata},
     icon::PandoraIcon,
-    interface_config::{InstancesViewMode, InterfaceConfig},
+    interface_config::{InterfaceConfig, ViewMode},
     pages::page::Page,
 };
 
 pub struct InstancesPage {
     instance_table: Entity<TableState<InstanceList>>,
     servers: Entity<ServerList>,
-    view_dropdown: Entity<SelectState<NamedDropdown<InstancesViewMode>>>,
+    view_dropdown: Entity<SelectState<NamedDropdown<ViewMode>>>,
 
     metadata: Entity<FrontendMetadata>,
     instances: Entity<InstanceEntries>,
@@ -28,20 +37,24 @@ impl InstancesPage {
     pub fn new(data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let instance_table = InstanceList::create_table(data, window, cx);
         let view_dropdown = cx.new(|cx| {
-            let items = InstancesViewMode::iter().map(|view| {
-                NamedDropdownItem { name: view.name(), item: view }
-            }).collect::<Vec<_>>();
+            let items = ViewMode::iter()
+                .map(|view| NamedDropdownItem {
+                    name: view.name(),
+                    item: view,
+                })
+                .collect::<Vec<_>>();
             let current_view = InterfaceConfig::get(cx).instances_view_mode;
             let row = items.iter().position(|v| v.item == current_view).unwrap_or(0);
             let delegate = NamedDropdown::new(items);
             SelectState::new(delegate, Some(IndexPath::new(row)), window, cx)
         });
-        cx.subscribe(&view_dropdown, |_, _, event: &SelectEvent<NamedDropdown<InstancesViewMode>>, cx| {
+        cx.subscribe(&view_dropdown, |_, _, event: &SelectEvent<NamedDropdown<ViewMode>>, cx| {
             let SelectEvent::Confirm(Some(view)) = event else {
                 return;
             };
             InterfaceConfig::get_mut(cx).instances_view_mode = *view;
-        }).detach();
+        })
+        .detach();
 
         let servers = ServerList::create(data, window, cx);
 
@@ -63,20 +76,26 @@ impl Page for InstancesPage {
             .icon(PandoraIcon::Plus)
             .label(t::instance::create())
             .on_click(cx.listener(|this, _, window, cx| {
-                crate::modals::create_instance::open_create_instance(this.metadata.clone(), this.instances.clone(),
-                    this.backend_handle.clone(), window, cx);
+                crate::modals::create_instance::open_create_instance(
+                    this.metadata.clone(),
+                    this.instances.clone(),
+                    this.backend_handle.clone(),
+                    None,
+                    window,
+                    cx,
+                );
             }));
         // wrapping in div makes it not take up the full space of the titlebar
-        let select_view = div()
-            .child(Select::new(&self.view_dropdown).title_prefix(format!("{}: ", t::instance::view_mode())));
+        let select_view =
+            div().child(Select::new(&self.view_dropdown).title_prefix(format!("{}: ", t::instance::view_mode())));
 
         h_flex().gap_3().child(create_instance).child(select_view)
     }
 
     fn scrollable(&self, cx: &App) -> bool {
         match InterfaceConfig::get(cx).instances_view_mode {
-            InstancesViewMode::Cards => true,
-            InstancesViewMode::List => false,
+            ViewMode::Cards => true,
+            ViewMode::List => false,
         }
     }
 }
@@ -84,7 +103,7 @@ impl Page for InstancesPage {
 impl Render for InstancesPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match InterfaceConfig::get(cx).instances_view_mode {
-            InstancesViewMode::Cards => {
+            ViewMode::Cards => {
                 let cards = self.instance_table.update(cx, |table, cx| {
                     table.delegate().render_cards(cx)
                 });
@@ -103,9 +122,13 @@ impl Render for InstancesPage {
                     .child(cards)
                     .into_any_element()
             },
-            InstancesViewMode::List => {
-                DataTable::new(&self.instance_table).bordered(false).into_any_element()
-            },
+            ViewMode::List => DataTable::new(&self.instance_table)
+                .bordered(false)
+                // Every column is pinned, so there's never anything to scroll sideways to. The
+                // scrollbar's track trails a resized column by a frame, though, which made it
+                // flash up while a column was being made narrower.
+                .scrollbar_visible(true, false)
+                .into_any_element(),
         }
     }
 }

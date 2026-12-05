@@ -1,26 +1,51 @@
 use std::{path::Path, rc::Rc, sync::Arc};
 
 use bridge::{handle::BackendHandle, message::MessageToBackend};
-use gpui::{*, prelude::*};
-use gpui_component::{ActiveTheme, Root, StyledExt, WindowExt, h_flex, input::{Input, InputEvent, InputState}, notification::{Notification, NotificationType}, separator::Separator, spinner::Spinner, switch::Switch, v_flex};
+use gpui::{prelude::*, *};
+use gpui_component::{
+    ActiveTheme, Root, Sizable, StyledExt, WindowExt,
+    button::{Button, ButtonVariants},
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    notification::{Notification, NotificationType},
+    separator::Separator,
+    spinner::Spinner,
+    switch::Switch,
+    v_flex,
+};
 use schema::{
-    backend_config::{BackendConfig, ProxyConfig},
-    instance::{InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration},
+    backend_config::{BackendConfig, ProxyConfig, ServerDefaults},
+    instance::{
+        InstanceJavaRuntimeConfiguration, InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration,
+        InstanceMemoryConfiguration,
+    },
 };
 
-use crate::{component::{generic_title_bar::TitleBar, resize_panel::{ResizePanel, ResizePanelState}}, entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig};
+use crate::{
+    component::{
+        generic_title_bar::TitleBar,
+        resize_panel::{ResizePanel, ResizePanelState},
+    },
+    entity::DataEntities,
+    icon::PandoraIcon,
+    interface_config::InterfaceConfig,
+    ui::PageType,
+};
 
-mod general;
 mod appearance;
-mod network;
+mod content_labels;
+mod general;
 mod java;
 pub(crate) mod theme_colors;
+mod network;
+mod servers;
 
-struct SettingsRoot {
+pub struct SettingsRoot {
     settings: Settings,
     search_state: Entity<InputState>,
     group_list_state: ListState,
     use_custom_titlebar: bool,
+    embedded: bool,
     sidebar_state: ResizePanelState,
     backend_handle: BackendHandle,
     get_configuration_task: Option<Task<()>>,
@@ -28,6 +53,7 @@ struct SettingsRoot {
     temp_backend_config: Option<BackendConfig>,
     on_receive_backend_config: OnReceiveBackendConfig,
     _select_file_task: Task<()>,
+    _java_runtimes_task: Task<()>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,9 +64,39 @@ enum OnReceiveBackendConfig {
 }
 
 impl SettingsRoot {
+    pub(crate) fn new_embedded(
+        data: &DataEntities,
+        window: &mut Window,
+        cx: &mut Context<crate::ui::LauncherUI>,
+    ) -> Entity<Self> {
+        let use_custom_titlebar = crate::root::should_render_custom_titlebar();
+        let root = cx.new(|cx| {
+            let sidebar_state = ResizePanelState::new(px(175.0), px(150.0), px(225.0));
+            let search_state = cx.new(|cx| InputState::new(window, cx).placeholder(t::common::search()));
+            cx.subscribe(&search_state, SettingsRoot::on_search).detach();
+            let mut root = SettingsRoot {
+                settings: create_settings(data, window, cx),
+                search_state,
+                use_custom_titlebar,
+                embedded: true,
+                sidebar_state,
+                group_list_state: ListState::new(0, ListAlignment::Top, px(100.)),
+                backend_handle: data.backend_handle.clone(),
+                get_configuration_task: None,
+                actual_backend_config: None,
+                temp_backend_config: None,
+                on_receive_backend_config: OnReceiveBackendConfig::DoNothing,
+                _select_file_task: Task::ready(()),
+                _java_runtimes_task: Task::ready(()),
+            };
+            root.update_backend_configuration(cx);
+            root
+        });
+        root
+    }
+
     fn backend_config(&self) -> Option<&BackendConfig> {
-        self.temp_backend_config.as_ref()
-            .or(self.actual_backend_config.as_ref())
+        self.temp_backend_config.as_ref().or(self.actual_backend_config.as_ref())
     }
 
     pub fn set_proxy_settings(&mut self, proxy_settings: ProxyConfig, cx: &mut Context<Self>) {
@@ -50,13 +106,14 @@ impl SettingsRoot {
             } else {
                 OnReceiveBackendConfig::ClearTemp
             };
-            let pending = self.temp_backend_config.get_or_insert_with(|| self.actual_backend_config.clone().unwrap());
+            let pending = self
+                .temp_backend_config
+                .get_or_insert_with(|| self.actual_backend_config.clone().unwrap());
             pending.proxy = proxy_settings.clone();
         }
 
-        self.backend_handle.send(MessageToBackend::SetProxyConfiguration {
-            config: proxy_settings,
-        });
+        self.backend_handle
+            .send(MessageToBackend::SetProxyConfiguration { config: proxy_settings });
 
         self.update_backend_configuration(cx);
     }
@@ -66,6 +123,7 @@ impl SettingsRoot {
         memory: Option<InstanceMemoryConfiguration>,
         jvm_flags: Option<InstanceJvmFlagsConfiguration>,
         jvm_binary: Option<InstanceJvmBinaryConfiguration>,
+        java_runtime: Option<InstanceJavaRuntimeConfiguration>,
         cx: &mut Context<Self>,
     ) {
         if self.actual_backend_config.is_some() {
@@ -74,16 +132,20 @@ impl SettingsRoot {
             } else {
                 OnReceiveBackendConfig::ClearTemp
             };
-            let pending = self.temp_backend_config.get_or_insert_with(|| self.actual_backend_config.clone().unwrap());
+            let pending = self
+                .temp_backend_config
+                .get_or_insert_with(|| self.actual_backend_config.clone().unwrap());
             pending.memory = memory.clone();
             pending.jvm_flags = jvm_flags.clone();
             pending.jvm_binary = jvm_binary.clone();
+            pending.java_runtime = java_runtime.clone();
         }
 
         self.backend_handle.send(MessageToBackend::SetLaunchDefaults {
             memory,
             jvm_flags,
             jvm_binary,
+            java_runtime,
         });
 
         self.update_backend_configuration(cx);
@@ -107,6 +169,33 @@ impl SettingsRoot {
         self.update_backend_configuration(cx);
     }
 
+    /// Changes the players and settings new servers start with, and saves them.
+    pub fn update_server_defaults(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut ServerDefaults)) {
+        let Some(current) = self.backend_config().map(|config| config.server_defaults.clone()) else {
+            return;
+        };
+        let mut defaults = current.clone();
+        edit(&mut defaults);
+        if defaults == current {
+            return;
+        }
+
+        self.on_receive_backend_config = if self.temp_backend_config.is_some() {
+            OnReceiveBackendConfig::RequestAgainThenClearTemp
+        } else {
+            OnReceiveBackendConfig::ClearTemp
+        };
+        let pending = self
+            .temp_backend_config
+            .get_or_insert_with(|| self.actual_backend_config.clone().unwrap_or_default());
+        pending.server_defaults = defaults.clone();
+
+        self.backend_handle.send(MessageToBackend::SetServerDefaults { defaults });
+
+        self.update_backend_configuration(cx);
+        cx.notify();
+    }
+
     pub fn select_file(
         &mut self,
         message: &'static str,
@@ -126,22 +215,18 @@ impl SettingsRoot {
             let Ok(result) = receiver.await else {
                 return;
             };
-            _ = cx.update_window_entity(&this_entity, move |this, window, cx| {
-                match result {
-                    Ok(Some(paths)) => {
-                        (handle)(this, paths.first().map(|v| v.as_path().into()), cx);
-                        cx.notify();
-                    },
-                    Ok(None) => {},
-                    Err(error) => {
-                        let error = format!("{}", error);
-                        let notification = Notification::new()
-                            .autohide(false)
-                            .with_type(NotificationType::Error)
-                            .title(error);
-                        window.push_notification(notification, cx);
-                    },
-                }
+            _ = cx.update_window_entity(&this_entity, move |this, window, cx| match result {
+                Ok(Some(paths)) => {
+                    (handle)(this, paths.first().map(|v| v.as_path().into()), cx);
+                    cx.notify();
+                },
+                Ok(None) => {},
+                Err(error) => {
+                    let error = format!("{}", error);
+                    let notification =
+                        Notification::new().autohide(false).with_type(NotificationType::Error).title(error);
+                    window.push_notification(notification, cx);
+                },
             });
         });
     }
@@ -174,20 +259,13 @@ impl SettingsRoot {
             });
         }));
 
-        self.backend_handle.send(MessageToBackend::GetBackendConfiguration {
-            channel: send,
-        });
+        self.backend_handle.send(MessageToBackend::GetBackendConfiguration { channel: send });
     }
 }
 
 impl Render for SettingsRoot {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let version = option_env!("PANDORA_RELEASE_VERSION").unwrap_or("Dev");
-        let version_string = if let Some(git_rev) = option_env!("GIT_REVISION") {
-            SharedString::new(format!("{} ({})", version, git_rev))
-        } else {
-            version.into()
-        };
         let version_icon = if version == "Dev" {
             PandoraIcon::GitBranch
         } else {
@@ -202,7 +280,67 @@ impl Render for SettingsRoot {
             .child(Input::new(&self.search_state).prefix(PandoraIcon::Search).w_full())
             .children(self.render_sidebar_items(cx))
             .child(div().flex_1())
-            .child(h_flex().text_sm().gap_2().child(version_icon.clone()).child(version_string.clone()));
+            .child(
+                h_flex()
+                    .text_sm()
+                    .gap_2()
+                    .overflow_x_hidden()
+                    .whitespace_nowrap()
+                    .child(version_icon.clone())
+                    .child(
+                        div()
+                            .id("version-changelog")
+                            .text_color(white())
+                            .underline()
+                            .cursor_pointer()
+                            .child(version)
+                            .on_click({
+                                let embedded = self.embedded;
+                                move |_, window, cx| {
+                                    if embedded {
+                                        // Defer routing because this click comes from Settings, a
+                                        // child entity of LauncherUI, which owns the page switch.
+                                        window.defer(cx, |window, cx| {
+                                            crate::root::switch_page(PageType::Changelog, &[], window, cx);
+                                        });
+                                    } else {
+                                        crate::root::show_in_main_window(PageType::Changelog, cx);
+                                        // Some window managers won't bring the main window forward
+                                        // when asked, and this one would be in front of the changelog.
+                                        window.remove_window();
+                                    }
+                                }
+                            }),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("settings-back")
+                            .small()
+                            .ghost()
+                            .icon(PandoraIcon::ArrowLeft)
+                            .label(t::settings::back())
+                            .tooltip(if self.embedded {
+                                t::settings::back_desc()
+                            } else {
+                                t::settings::close_window()
+                            })
+                            .on_click({
+                                let embedded = self.embedded;
+                                move |_, window, cx| {
+                                    if embedded {
+                                        // Settings is a page in the main window's history, so this
+                                        // returns to whatever was open before it. Deferred for the
+                                        // same reason as the changelog link above.
+                                        window.defer(cx, |window, cx| crate::root::go_back(window, cx));
+                                    } else {
+                                        // A separate settings window has nowhere to go back to, and
+                                        // the page that opened it is still open behind it
+                                        window.remove_window();
+                                    }
+                                }
+                            }),
+                    ),
+            );
 
         let left_content = if let Some(selected_page) = self.settings.selected_page {
             vec![(self.settings.pages[selected_page].title)().into_any_element()]
@@ -228,7 +366,10 @@ impl SettingsRoot {
         let (pages, mut page_elements) = if let Some(searched) = &self.settings.searched_pages {
             (itertools::Either::Left(searched.iter().copied()), Vec::with_capacity(searched.len()))
         } else {
-            (itertools::Either::Right(0..self.settings.pages.len()), Vec::with_capacity(self.settings.pages.len()))
+            (
+                itertools::Either::Right(0..self.settings.pages.len()),
+                Vec::with_capacity(self.settings.pages.len()),
+            )
         };
 
         for page_ix in pages {
@@ -253,7 +394,8 @@ impl SettingsRoot {
                 }));
 
             if self.settings.selected_page == Some(page_ix) {
-                page_element = page_element.font_medium()
+                page_element = page_element
+                    .font_medium()
                     .bg(cx.theme().sidebar_accent)
                     .text_color(cx.theme().sidebar_accent_foreground);
             } else {
@@ -310,14 +452,12 @@ impl SettingsRoot {
                     group_elements.push(group_element.into_any());
                 }
 
-                let combined = v_flex()
-                    .w_full()
-                    .child(page_element)
-                    .child(h_flex()
+                let combined = v_flex().w_full().child(page_element).child(
+                    h_flex()
                         .w_full()
                         .child(Separator::vertical().mx_2())
-                        .child(v_flex().w_full().children(group_elements))
-                    );
+                        .child(v_flex().w_full().children(group_elements)),
+                );
 
                 page_elements.push(combined.into_any());
             } else {
@@ -335,14 +475,15 @@ impl SettingsRoot {
 
         let page = self.settings.pages[page_ix].clone();
 
-        let group_count = page.searched_groups.as_ref().map(|g| g.len())
-            .unwrap_or(page.groups.len());
+        let group_count = page.searched_groups.as_ref().map(|g| g.len()).unwrap_or(page.groups.len());
         if self.group_list_state.item_count() != group_count {
             self.group_list_state.reset(group_count);
         }
         if self.settings.deferred_scroll_to_group {
             self.settings.deferred_scroll_to_group = false;
-            if let Some(group) = self.settings.selected_group && group < group_count {
+            if let Some(group) = self.settings.selected_group
+                && group < group_count
+            {
                 self.group_list_state.scroll_to_reveal_item(group);
             }
         }
@@ -404,7 +545,7 @@ impl SettingsRoot {
                                     let value = (get)(cx);
                                     state.set_value(format!("{}", value), window, cx);
                                     state
-                                }
+                                },
                             );
                             if initialized {
                                 let get = *get;
@@ -435,7 +576,8 @@ impl SettingsRoot {
                                             input.set_value(new_value, window, cx);
                                         });
                                     }
-                                }).detach();
+                                })
+                                .detach();
                             }
                             gpui_component::input::NumberInput::new(&state).w(px(200.0)).into_any_element()
                         },
@@ -447,9 +589,29 @@ impl SettingsRoot {
 
                             (func)(backend_config, window, cx)
                         },
-                        SettingItemWidget::FullWidth(_) => unreachable!("FullWidth items are rendered before this match"),
-                        SettingItemWidget::Any(func) => {
-                            (func)(window, cx)
+                        SettingItemWidget::Any(func) => (func)(window, cx),
+                        SettingItemWidget::FullWidth(_) | SettingItemWidget::BackendFullWidth(_) => {
+                            let widget = match &item.widget {
+                                SettingItemWidget::BackendFullWidth(func) => {
+                                    let Some(backend_config) = root.backend_config().cloned() else {
+                                        has_backend_missing = true;
+                                        continue;
+                                    };
+                                    (func)(&backend_config, window, cx)
+                                },
+                                SettingItemWidget::FullWidth(func) => (func)(window, cx),
+                                _ => unreachable!(),
+                            };
+                            item_elements.push(
+                                v_flex()
+                                    .w_full()
+                                    .gap_2()
+                                    .child(v_flex().text_sm().child((item.title)()).child(
+                                        div().text_color(cx.theme().muted_foreground).child((item.description)()),
+                                    ))
+                                    .child(widget),
+                            );
+                            continue;
                         },
                     };
 
@@ -457,12 +619,14 @@ impl SettingsRoot {
                         .justify_between()
                         .items_center()
                         .w_full()
-                        .child(v_flex()
-                            .text_sm()
-                            .flex_1()
-                            .max_w_3_5()
-                            .child((item.title)())
-                            .child(div().text_color(cx.theme().muted_foreground).child((item.description)())))
+                        .child(
+                            v_flex()
+                                .text_sm()
+                                .flex_1()
+                                .max_w_3_5()
+                                .child((item.title)())
+                                .child(div().text_color(cx.theme().muted_foreground).child((item.description)())),
+                        )
                         .child(h_flex().max_w_2_5().min_w_0().overflow_x_hidden().justify_end().child(widget));
 
                     item_elements.push(item_element.into_any_element());
@@ -486,22 +650,21 @@ impl SettingsRoot {
                         .size_full()
                         .px_3()
                         .py_1p5()
-                        .child(div()
-                            .text_color(cx.theme().muted_foreground)
-                            .when(selected_group == Some(group_ix), Styled::underline)
-                            .child((title)()))
+                        .child(
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .when(selected_group == Some(group_ix), Styled::underline)
+                                .child((title)()),
+                        )
                         .child(items)
                         .into_any_element()
                 } else {
-                    v_flex()
-                        .size_full()
-                        .p_3()
-                        .pb_1p5()
-                        .child(items)
-                        .into_any_element()
+                    v_flex().size_full().p_3().pb_1p5().child(items).into_any_element()
                 }
             })
-        }).size_full().into_any_element()
+        })
+        .size_full()
+        .into_any_element()
     }
 
     pub fn on_search(&mut self, entity: Entity<InputState>, event: &InputEvent, cx: &mut Context<Self>) {
@@ -524,7 +687,11 @@ enum SettingItemWidget {
     },
     Backend(Rc<dyn Fn(&BackendConfig, &mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
     Any(Rc<dyn Fn(&mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
+    /// Laid out under the title and description, across the whole width, for widgets too large
+    /// to sit beside them.
     FullWidth(Rc<dyn Fn(&mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
+    /// [`SettingItemWidget::FullWidth`], for a widget that shows part of the backend config.
+    BackendFullWidth(Rc<dyn Fn(&BackendConfig, &mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
 }
 
 struct SettingItem {
@@ -542,7 +709,7 @@ impl Clone for SettingItem {
             description: self.description.clone(),
             widget: self.widget.clone(),
             casefolded_title: None,
-            casefolded_description: None
+            casefolded_description: None,
         }
     }
 }
@@ -554,17 +721,21 @@ impl Default for SettingItem {
             description: || "",
             widget: SettingItemWidget::default(),
             casefolded_title: None,
-            casefolded_description: None
+            casefolded_description: None,
         }
     }
 }
 
 impl SettingItem {
     pub fn matches_search(&self, query: &str) -> bool {
-        if let Some(casefolded_title) = &self.casefolded_title && casefolded_title.contains(query) {
+        if let Some(casefolded_title) = &self.casefolded_title
+            && casefolded_title.contains(query)
+        {
             return true;
         }
-        if let Some(casefolded_description) = &self.casefolded_description && casefolded_description.contains(query) {
+        if let Some(casefolded_description) = &self.casefolded_description
+            && casefolded_description.contains(query)
+        {
             return true;
         }
         false
@@ -718,7 +889,10 @@ impl Settings {
 
         let query = casefold::simple_fold(query.to_string());
 
-        let searched = if let Some(searched) = &mut self.searched_pages && let Some(last_query) = &self.last_query && query.contains(last_query) {
+        let searched = if let Some(searched) = &mut self.searched_pages
+            && let Some(last_query) = &self.last_query
+            && query.contains(last_query)
+        {
             searched.retain(|index| self.pages[*index].refine_search(&*query));
             searched
         } else {
@@ -750,6 +924,18 @@ impl Settings {
 }
 
 pub fn open_settings_window(main_window: &Window, data: &DataEntities, cx: &mut App) {
+    let separate_window = InterfaceConfig::get(cx).settings_separate_window;
+    log::debug!("[settings-open] Settings button activated; separate_window={separate_window}");
+    if !separate_window {
+        log::debug!("[settings-open] Scheduling embedded Settings page after the current UI event");
+        main_window.defer(cx, |window, cx| {
+            log::debug!("[settings-open] Deferred embedded Settings page route running");
+            crate::root::switch_page(PageType::Settings, &[], window, cx);
+            log::debug!("[settings-open] Main window page after switch: {:?}", InterfaceConfig::get(cx).main_page);
+        });
+        return;
+    }
+    log::debug!("[settings-open] Looking for an existing separate Settings window");
     let existing = cx.windows().into_iter().find_map(|w| {
         let root = w.downcast::<Root>()?;
         if !root.read(cx).ok()?.view().clone().downcast::<SettingsRoot>().is_ok() {
@@ -771,7 +957,11 @@ pub fn open_settings_window(main_window: &Window, data: &DataEntities, cx: &mut 
             ..Default::default()
         }),
         app_owns_titlebar_drag: use_custom_titlebar,
-        window_decorations: Some(if use_custom_titlebar { WindowDecorations::Client } else { WindowDecorations::Server }),
+        window_decorations: Some(if use_custom_titlebar {
+            WindowDecorations::Client
+        } else {
+            WindowDecorations::Server
+        }),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(display_id, size(px(960.0), px(540.0)), cx))),
         window_min_size: Some(size(px(480.0), px(270.0))),
         ..Default::default()
@@ -780,9 +970,7 @@ pub fn open_settings_window(main_window: &Window, data: &DataEntities, cx: &mut 
         let settings_root = cx.new(|cx| {
             let sidebar_state = ResizePanelState::new(px(175.0), px(150.0), px(225.0));
 
-            let search_state = cx.new(|cx| {
-                InputState::new(window, cx).placeholder(t::common::search())
-            });
+            let search_state = cx.new(|cx| InputState::new(window, cx).placeholder(t::common::search()));
 
             cx.subscribe(&search_state, SettingsRoot::on_search).detach();
 
@@ -790,6 +978,7 @@ pub fn open_settings_window(main_window: &Window, data: &DataEntities, cx: &mut 
                 settings: create_settings(data, window, cx),
                 search_state,
                 use_custom_titlebar,
+                embedded: false,
                 sidebar_state,
                 group_list_state: ListState::new(0, ListAlignment::Top, px(100.)),
                 backend_handle: data.backend_handle.clone(),
@@ -798,6 +987,7 @@ pub fn open_settings_window(main_window: &Window, data: &DataEntities, cx: &mut 
                 temp_backend_config: None,
                 on_receive_backend_config: OnReceiveBackendConfig::DoNothing,
                 _select_file_task: Task::ready(()),
+                _java_runtimes_task: Task::ready(()),
             };
 
             root.update_backend_configuration(cx);
@@ -813,9 +1003,12 @@ fn create_settings(data: &DataEntities, window: &mut Window, cx: &mut App) -> Se
         pages: vec![
             general::create_page(window, cx),
             appearance::create_page(data, window, cx),
+            content_labels::create_page(data, window, cx),
             java::create_page(),
+            servers::create_page(data),
             network::create_page(),
-        ].into_boxed_slice(),
+        ]
+        .into_boxed_slice(),
         selected_page: Some(0),
         selected_group: None,
         deferred_scroll_to_group: false,

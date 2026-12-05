@@ -1,21 +1,44 @@
 use std::{
-    collections::BTreeMap, ffi::OsString, path::{Path, PathBuf}, sync::{Arc, atomic::AtomicU8}
+    collections::BTreeMap,
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicU8},
 };
 
 use schema::{
-    backend_config::{BackendConfig, ProxyConfig}, instance::{
-        InstanceConfiguration, InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration,
-        InstanceLinuxWrapperConfiguration, InstanceMemoryConfiguration, InstanceSystemLibrariesConfiguration, InstanceWrapperCommandConfiguration, UpdateChannel,
-    }, loader::Loader, minecraft_profile::{MinecraftProfileCape, SkinVariant}, pandora_update::UpdatePrompt, quickplay::QuickplayPreset, unique_bytes::UniqueBytes
+    backend_config::{BackendConfig, ProxyConfig, ServerDefaults},
+    content_label::ContentLabelEdit,
+    instance::{
+        InstanceConfiguration, InstanceJavaRuntimeConfiguration, InstanceJvmBinaryConfiguration,
+        InstanceJvmFlagsConfiguration, InstanceLinuxWrapperConfiguration, InstanceMemoryConfiguration,
+        InstanceSystemLibrariesConfiguration, InstanceWrapperCommandConfiguration, UpdateChannel,
+    },
+    loader::Loader,
+    minecraft_profile::{MinecraftProfileCape, SkinVariant},
+    pandora_update::{ReleaseNotes, UpdatePrompt},
+    quickplay::QuickplayPreset,
+    server::{ServerPlatform, ServerProperty},
+    server_list::{ServerListAddOutcome, ServerListEntry, ServerListFile},
+    unique_bytes::UniqueBytes,
 };
 use ustr::Ustr;
 use uuid::Uuid;
 
-use crate::server::ServerInstanceID;
 use crate::{
-    account::Account, game_output::GameOutputLogLevel, import::{ImportFromOtherLauncherJob, OtherLauncher}, install::ContentInstall, instance::{
-        ContentFolder, InstanceContentID, InstanceContentSummary, InstanceID, InstancePlaytime, InstanceServerSummary, InstanceStatus, InstanceWorldSummary
-    }, manual_download::{ManualCurseforgeDownload, ManualCurseforgeDownloadRequest}, meta::{MetadataRequest, MetadataResult}, modal_action::ModalAction, notify_signal::KeepAliveNotifySignalHandle,
+    account::Account,
+    game_output::GameOutputLogLevel,
+    import::{ImportFromOtherLauncherJob, OtherLauncher},
+    install::ContentInstall,
+    instance::{
+        ContentFolder, InstanceContentID, InstanceContentSummary, InstanceID, InstancePlaytime, InstanceServerSummary,
+        InstanceStatus, InstanceWorldSummary,
+    },
+    java_runtime::JavaRuntimeEntry,
+    manual_download::{ManualCurseforgeDownload, ManualCurseforgeDownloadRequest},
+    meta::{MetadataRequest, MetadataResult},
+    modal_action::ModalAction,
+    notify_signal::KeepAliveNotifySignalHandle,
+    server_sync::ServerSyncPlan,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +89,7 @@ pub enum MessageToBackend {
         version: Ustr,
         loader: Loader,
         icon: Option<EmbeddedOrRaw>,
+        group: Option<Arc<str>>,
     },
     DeleteInstance {
         id: InstanceID,
@@ -73,6 +97,9 @@ pub enum MessageToBackend {
     DuplicateInstance {
         id: InstanceID,
         name: Ustr,
+        /// Minecraft version to move the copy to, swapping its content for builds made for that
+        /// version. `None` keeps the version of the original.
+        version: Option<Ustr>,
         modal_action: ModalAction,
     },
     ExportInstance {
@@ -88,23 +115,23 @@ pub enum MessageToBackend {
     },
     SetInstanceMinecraftVersion {
         id: InstanceID,
-        version: Ustr
+        version: Ustr,
     },
     SetInstanceLoader {
         id: InstanceID,
-        loader: Loader
+        loader: Loader,
     },
     SetInstanceUpdateChannel {
         id: InstanceID,
         update_channel: UpdateChannel,
     },
     SetInstancePreferredAccount {
-    	id: InstanceID,
-     	account: Option<Uuid>,
+        id: InstanceID,
+        account: Option<Uuid>,
     },
     SetInstancePreferredLoaderVersion {
         id: InstanceID,
-        loader_version: Option<&'static str>
+        loader_version: Option<&'static str>,
     },
     SetInstanceDisableFileSyncing {
         id: InstanceID,
@@ -113,6 +140,10 @@ pub enum MessageToBackend {
     SetInstanceSandboxing {
         id: InstanceID,
         sandbox: bool,
+    },
+    SetInstanceSkipIntegrityChecks {
+        id: InstanceID,
+        skip_integrity_checks: bool,
     },
     SetInstanceMemory {
         id: InstanceID,
@@ -129,6 +160,10 @@ pub enum MessageToBackend {
     SetInstanceJvmBinary {
         id: InstanceID,
         jvm_binary: InstanceJvmBinaryConfiguration,
+    },
+    SetInstanceJavaRuntime {
+        id: InstanceID,
+        java_runtime: InstanceJavaRuntimeConfiguration,
     },
     SetInstanceLinuxWrapper {
         id: InstanceID,
@@ -147,7 +182,7 @@ pub enum MessageToBackend {
     },
     StartInstanceByName {
         name: String,
-        quick_play: Option<QuickPlayLaunch>
+        quick_play: Option<QuickPlayLaunch>,
     },
     StartInstance {
         id: InstanceID,
@@ -155,15 +190,53 @@ pub enum MessageToBackend {
         live_game_output: Option<tokio::sync::oneshot::Sender<tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg>>>,
         modal_action: ModalAction,
     },
-    StartQuickplayInstance {
-        preset: QuickplayPreset,
-        minecraft_version: Ustr,
-        quick_play: Option<QuickPlayLaunch>,
-        live_game_output: Option<tokio::sync::oneshot::Sender<tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg>>>,
-        modal_action: ModalAction,
+    /// Sets up the Vanilla, Performance and Expanded instances in the Pandora group, carrying the
+    /// old hidden quickplay instance over as whichever preset it was last switched to.
+    ///
+    /// Answers whether they were set up, so the frontend can try again on a later start when the
+    /// version manifest couldn't be fetched.
+    CreatePresetInstances {
+        legacy_preset: QuickplayPreset,
+        result: tokio::sync::oneshot::Sender<bool>,
     },
     RequestLoadWorlds {
         id: InstanceID,
+    },
+    /// Reads a file dropped onto the launcher: what it is, and the project it's a build of.
+    InspectDroppedFile {
+        path: Arc<Path>,
+        channel: tokio::sync::oneshot::Sender<Result<crate::dropped::DroppedFileInfo, Arc<str>>>,
+    },
+    /// Looks up a project from what someone typed: a Modrinth or CurseForge page URL, a Modrinth
+    /// slug or ID, or a CurseForge project ID.
+    ResolveProject {
+        input: Arc<str>,
+        channel: tokio::sync::oneshot::Sender<Result<crate::dropped::ResolvedProject, Arc<str>>>,
+    },
+    /// Searches Modrinth and CurseForge for projects matching a name, link, or project ID.
+    SearchProjects {
+        query: Arc<str>,
+        channel: tokio::sync::oneshot::Sender<Result<Arc<[crate::dropped::ResolvedProject]>, Arc<str>>>,
+    },
+    /// Installs dropped files, making the instance or server first if they're going into a new one.
+    InstallDroppedFiles {
+        files: Arc<[crate::dropped::DroppedFile]>,
+        target: crate::dropped::DropTarget,
+        modal_action: ModalAction,
+    },
+    /// Records content added by hand as coming from a project, so it gets that project's icon and
+    /// update checks.
+    SetContentProject {
+        id: InstanceID,
+        content_folder: ContentFolder,
+        hashes: Arc<[[u8; 20]]>,
+        source: schema::content::ContentSource,
+    },
+    /// Copies a datapack from a client instance's datapacks folder into one of its worlds.
+    AddDatapackToWorld {
+        id: InstanceID,
+        datapack: Arc<Path>,
+        world: Arc<Path>,
     },
     RequestLoadServers {
         id: InstanceID,
@@ -172,11 +245,6 @@ pub enum MessageToBackend {
         id: InstanceID,
         from_index: usize,
         to_index: usize,
-    },
-    AddServer {
-        id: InstanceID,
-        name: Arc<str>,
-        address: Arc<str>,
     },
     RequestLoadContentFolder {
         id: InstanceID,
@@ -205,6 +273,21 @@ pub enum MessageToBackend {
         id: InstanceID,
         content_ids: Vec<InstanceContentID>,
     },
+    /// Changes the category or highlight colour of some content. Only ever touches the content's
+    /// auxiliary file, so it is allowed while the instance is running.
+    SetContentLabel {
+        id: InstanceID,
+        content_ids: Vec<InstanceContentID>,
+        edit: ContentLabelEdit,
+    },
+    /// As [`MessageToBackend::SetContentLabel`], for one of a modpack's own files. `child_keys` are
+    /// from [`schema::content_label::child_label_keys`].
+    SetContentChildLabel {
+        id: InstanceID,
+        content_id: InstanceContentID,
+        child_keys: Arc<[Arc<str>]>,
+        edit: ContentLabelEdit,
+    },
     InstallContent {
         content: ContentInstall,
         modal_action: ModalAction,
@@ -230,12 +313,7 @@ pub enum MessageToBackend {
     DownloadAllMetadata,
     UpdateCheck {
         instance: InstanceID,
-        modal_action: ModalAction
-    },
-    GenerateMetadata {
-        instance: InstanceID,
-        content_ids: Vec<InstanceContentID>,
-        modal_action: ModalAction
+        modal_action: ModalAction,
     },
     UpdateContent {
         instance: InstanceID,
@@ -250,7 +328,7 @@ pub enum MessageToBackend {
     Sleep5s,
     ReadLog {
         path: Arc<Path>,
-        send: tokio::sync::mpsc::Sender<Arc<str>>
+        send: tokio::sync::mpsc::Sender<Arc<str>>,
     },
     GetLogFiles {
         instance: InstanceID,
@@ -271,14 +349,165 @@ pub enum MessageToBackend {
         memory: Option<InstanceMemoryConfiguration>,
         jvm_flags: Option<InstanceJvmFlagsConfiguration>,
         jvm_binary: Option<InstanceJvmBinaryConfiguration>,
+        java_runtime: Option<InstanceJavaRuntimeConfiguration>,
     },
-    SetAllowModEditsWhileRunning {
-        enabled: bool,
+    /// Replaces the players and settings every new server starts with.
+    SetServerDefaults {
+        defaults: ServerDefaults,
+    },
+    /// The Java runtimes Mojang publishes for this platform, for the runtime override
+    /// picker. Answers with every runtime rather than an error, since having none is not
+    /// a failure worth reporting.
+    GetJavaRuntimes {
+        channel: tokio::sync::oneshot::Sender<Vec<JavaRuntimeEntry>>,
+    },
+    /// Looks for a launcher update now, as the launcher was brought up. Skipped if one was looked
+    /// for within the last minute.
+    CheckForUpdates,
+    /// The notes of every release, newest first.
+    GetReleaseNotes {
+        channel: tokio::sync::oneshot::Sender<Result<Arc<[ReleaseNotes]>, Arc<str>>>,
     },
     SetSyncing {
         target: Arc<str>,
         is_file: bool,
         value: bool,
+    },
+    // Servers
+    CreateServerInstance {
+        name: Ustr,
+        version: Ustr,
+        platform: ServerPlatform,
+        eula_accepted: bool,
+        group: Option<Arc<str>>,
+        /// Client instance to generate the server from, if any.
+        generate_from: Option<InstanceID>,
+        /// A jar to run instead of downloading one for the platform. Copied into the server.
+        custom_jar: Option<PathBuf>,
+        modal_action: ModalAction,
+    },
+    StartServer {
+        id: InstanceID,
+        modal_action: ModalAction,
+    },
+    StopServer {
+        id: InstanceID,
+    },
+    RestartServer {
+        id: InstanceID,
+        modal_action: ModalAction,
+    },
+    SendServerCommand {
+        id: InstanceID,
+        command: Arc<str>,
+    },
+    SubscribeServerConsole {
+        id: InstanceID,
+        channel:
+            tokio::sync::oneshot::Sender<(Vec<GameOutputMsg>, tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg>)>,
+    },
+    GetServerProperties {
+        id: InstanceID,
+        channel: tokio::sync::oneshot::Sender<Vec<ServerProperty>>,
+    },
+    /// The entries of one of a server's own list files, read fresh. The file is created if
+    /// it isn't there yet, so a server that has never run can still be listed and edited.
+    GetServerList {
+        id: InstanceID,
+        file: ServerListFile,
+        channel: tokio::sync::oneshot::Sender<Arc<[ServerListEntry]>>,
+    },
+    /// Adds players to one of a server's own list files. Names that no account resolves are
+    /// dropped rather than written blind, since a server matches bans on the UUID.
+    AddServerListEntries {
+        id: InstanceID,
+        file: ServerListFile,
+        names: Arc<[Arc<str>]>,
+        reason: Option<Arc<str>>,
+        channel: tokio::sync::oneshot::Sender<ServerListAddOutcome>,
+    },
+    /// Takes one entry back out, matched on the name or UUID the entry was added under.
+    RemoveServerListEntry {
+        id: InstanceID,
+        file: ServerListFile,
+        name: Arc<str>,
+        uuid: Option<Uuid>,
+        /// Answered once the entry is gone from the file.
+        channel: tokio::sync::oneshot::Sender<()>,
+    },
+    /// Reads a list file exactly as it is on disk, for the raw view.
+    GetServerListRaw {
+        id: InstanceID,
+        file: ServerListFile,
+        channel: tokio::sync::oneshot::Sender<Arc<str>>,
+    },
+    /// Writes a list file back exactly as given, for the raw view. Replaces the file whole.
+    SetServerListRaw {
+        id: InstanceID,
+        file: ServerListFile,
+        contents: Arc<str>,
+    },
+    /// Resolves player names to the UUIDs a server matches them on. Names that no account
+    /// answers for come back unresolved rather than failing the whole batch, since one
+    /// typo shouldn't lose the rest of the list.
+    ResolvePlayerNames {
+        names: Arc<[Arc<str>]>,
+        channel: tokio::sync::oneshot::Sender<Arc<[Option<Uuid>]>>,
+    },
+    /// As above, but reported per name so a name that could not be looked up is told
+    /// apart from one Mojang says doesn't exist. Used when filling in a list of players
+    /// where saying "no such account" about a real one would be a lie.
+    ResolvePlayerNamesDetailed {
+        names: Arc<[Arc<str>]>,
+        channel: tokio::sync::oneshot::Sender<Arc<[PlayerLookupResult]>>,
+    },
+    SetServerProperties {
+        id: InstanceID,
+        properties: Arc<[ServerProperty]>,
+    },
+    SetServerEulaAccepted {
+        id: InstanceID,
+        accepted: bool,
+    },
+    SetServerAutoRestart {
+        id: InstanceID,
+        auto_restart: bool,
+    },
+    /// Copies a jar into the server and runs it from then on instead of the platform's own.
+    SetServerCustomJar {
+        id: InstanceID,
+        jar: PathBuf,
+    },
+    /// Switches between the picked custom jar and the platform's own, keeping the pick.
+    SetServerCustomJarEnabled {
+        id: InstanceID,
+        enabled: bool,
+    },
+    /// The Minecraft releases a server platform has builds for, newest first. If the platform's
+    /// own list can't be fetched every release is offered and the switch itself finds out. `None`
+    /// only when the Minecraft version list itself is unavailable.
+    GetServerPlatformVersions {
+        platform: ServerPlatform,
+        channel: tokio::sync::oneshot::Sender<Option<Arc<[Ustr]>>>,
+    },
+    /// Moves a stopped server to another platform and/or Minecraft version. The new server is
+    /// downloaded (and for Forge and NeoForge, installed) first, and the server is only changed
+    /// once that worked, so a version the platform doesn't offer leaves it as it was. Turns a
+    /// custom jar off, since that would otherwise keep running instead of the new software.
+    SetServerSoftware {
+        id: InstanceID,
+        platform: ServerPlatform,
+        version: Ustr,
+        modal_action: ModalAction,
+    },
+    PlanServerSync {
+        server_id: InstanceID,
+        client_id: InstanceID,
+        channel: tokio::sync::oneshot::Sender<Option<ServerSyncPlan>>,
+    },
+    ApplyServerSync {
+        plan: ServerSyncPlan,
+        modal_action: ModalAction,
     },
     CleanupOldLogFiles {
         instance: InstanceID,
@@ -292,7 +521,7 @@ pub enum MessageToBackend {
     },
     AddOfflineAccount {
         name: Arc<str>,
-        uuid: Uuid
+        uuid: Uuid,
     },
     SelectAccount {
         uuid: Uuid,
@@ -312,11 +541,11 @@ pub enum MessageToBackend {
     },
     CreateInstanceShortcut {
         id: InstanceID,
-        path: PathBuf
+        path: PathBuf,
     },
     RelocateInstance {
         id: InstanceID,
-        path: PathBuf
+        path: PathBuf,
     },
     InstallUpdate {
         update: UpdatePrompt,
@@ -329,7 +558,7 @@ pub enum MessageToBackend {
     },
     GetAccountSkin {
         account: Uuid,
-        result: tokio::sync::oneshot::Sender<AccountSkinResult>
+        result: tokio::sync::oneshot::Sender<AccountSkinResult>,
     },
     SetAccountSkin {
         account: Uuid,
@@ -345,7 +574,7 @@ pub enum MessageToBackend {
         cape: Option<Uuid>,
     },
     RequestSkinLibrary,
-    RemoveFromSkinLibrary{
+    RemoveFromSkinLibrary {
         skin: UniqueBytes,
     },
     AddToSkinLibrary {
@@ -354,6 +583,9 @@ pub enum MessageToBackend {
     CopyPlayerSkin {
         username: Arc<str>,
     },
+    OpenOptifineCapeEditor {
+        account: Uuid,
+    },
     Login {
         account: Uuid,
         modal_action: ModalAction,
@@ -361,106 +593,7 @@ pub enum MessageToBackend {
     Quit,
     MoveInstanceToGroup {
         instance_id: InstanceID,
-        group: Arc<str>
-    },
-    CreateServerInstance {
-        name: Ustr,
-        server_type: crate::server::ServerType,
-        minecraft_version: Ustr,
-        port: u16,
-        extra_ports: Arc<[crate::server::ServerPortMapping]>,
-        motd: Option<Arc<str>>,
-        memory: Option<InstanceMemoryConfiguration>,
-        eula_accepted: bool,
-        modal_action: ModalAction,
-    },
-    DeleteServerInstance {
-        id: ServerInstanceID,
-        modal_action: ModalAction,
-    },
-    StartServerInstance {
-        id: ServerInstanceID,
-        modal_action: ModalAction,
-    },
-    StopServerInstance {
-        id: ServerInstanceID,
-    },
-    RequestServerWorlds {
-        id: ServerInstanceID,
-    },
-    CreateServerWorld {
-        world: crate::server::ServerWorldCreate,
-        modal_action: ModalAction,
-    },
-    SwitchServerWorld {
-        id: ServerInstanceID,
-        world: Arc<str>,
-        modal_action: ModalAction,
-    },
-    DeleteServerWorld {
-        id: ServerInstanceID,
-        world: Arc<str>,
-    },
-    SendServerCommand {
-        id: ServerInstanceID,
-        command: Arc<str>,
-        channel: tokio::sync::oneshot::Sender<Result<String, Arc<str>>>,
-    },
-    RequestServerStats {
-        id: ServerInstanceID,
-    },
-    RequestServerLog {
-        id: ServerInstanceID,
-        tail: usize,
-    },
-    SetServerInstanceConfiguration {
-        id: ServerInstanceID,
-        port: u16,
-        motd: Option<Arc<str>>,
-        extra_ports: Arc<[crate::server::ServerPortMapping]>,
-        extra_env: Arc<str>,
-        memory: Option<InstanceMemoryConfiguration>,
-        eula_accepted: bool,
-    },
-    RequestServerContent {
-        id: ServerInstanceID,
-        content_folder: crate::server::ServerContentFolder,
-    },
-    SetServerContentEnabled {
-        id: ServerInstanceID,
-        content_folder: crate::server::ServerContentFolder,
-        filenames: Arc<[Arc<str>]>,
-        enabled: bool,
-    },
-    DeleteServerContent {
-        id: ServerInstanceID,
-        content_folder: crate::server::ServerContentFolder,
-        filenames: Arc<[Arc<str>]>,
-    },
-    InstallServerContent {
-        id: ServerInstanceID,
-        content_folder: crate::server::ServerContentFolder,
-        project_id: Arc<str>,
-        version_id: Option<Arc<str>>,
-        modal_action: ModalAction,
-    },
-    InstallServerContentFromFile {
-        id: ServerInstanceID,
-        content_folder: crate::server::ServerContentFolder,
-        paths: Arc<[Arc<PathBuf>]>,
-        modal_action: ModalAction,
-    },
-    RequestServerFiles {
-        id: ServerInstanceID,
-    },
-    ReadServerFile {
-        id: ServerInstanceID,
-        path: Arc<str>,
-    },
-    WriteServerFile {
-        id: ServerInstanceID,
-        path: Arc<str>,
-        content: Arc<str>,
+        group: Arc<str>,
     },
 }
 
@@ -533,51 +666,23 @@ pub enum MessageToFrontend {
     UpdateAvailable {
         update: UpdatePrompt,
     },
+    /// The update is in place and takes effect once the launcher is started again from `relaunch`.
+    UpdateInstalled {
+        version: Arc<str>,
+        relaunch: PathBuf,
+    },
     OpenOrFocusMainWindow,
-    ServerInstanceAdded {
-        summary: crate::server::ServerInstanceSummary,
-    },
-    ServerInstanceRemoved {
-        id: ServerInstanceID,
-    },
-    ServerInstanceModified {
-        summary: crate::server::ServerInstanceSummary,
-    },
-    ServerWorldsUpdated {
-        id: ServerInstanceID,
-        worlds: Arc<[crate::server::ServerWorldInfo]>,
-    },
-    ServerStatsUpdated {
-        id: ServerInstanceID,
-        stats: crate::server::ServerStats,
-    },
-    ServerLogUpdated {
-        id: ServerInstanceID,
-        lines: Arc<str>,
-    },
-    ServerContentUpdated {
-        id: ServerInstanceID,
-        content_folder: crate::server::ServerContentFolder,
-        content: Arc<[crate::server::ServerContentSummary]>,
-    },
-    ServerFilesUpdated {
-        id: ServerInstanceID,
-        files: Arc<[crate::server::ServerFileInfo]>,
-    },
-    ServerFileContent {
-        id: ServerInstanceID,
-        path: Arc<str>,
-        content: Option<Arc<str>>,
-        error: Option<Arc<str>>,
-    },
-    ServerFileWritten {
-        id: ServerInstanceID,
-        path: Arc<str>,
-        success: bool,
-        error: Option<Arc<str>>,
-    },
     ManualCurseforgeDownloadsRequired {
         request: ManualCurseforgeDownloadRequest,
+    },
+    OpenUrl {
+        url: Arc<str>,
+    },
+    /// Show newly dropped content in its destination tab, scrolled into view and highlighted.
+    RevealInstalledContent {
+        id: InstanceID,
+        content_folder: ContentFolder,
+        filenames: Arc<[Arc<str>]>,
     },
 }
 
@@ -688,20 +793,31 @@ pub enum AccountCapesResult {
 pub struct SkinLibrary {
     pub state: BridgeDataLoadState,
     pub skins: Arc<[UniqueBytes]>,
-    pub folder: Arc<Path>
+    pub folder: Arc<Path>,
 }
 
 pub enum UrlOrFile {
-    Url {
-        url: Arc<str>,
-    },
-    File {
-        path: PathBuf,
-    }
+    Url { url: Arc<str> },
+    File { path: PathBuf },
 }
 
+#[derive(Clone)]
 pub struct GameOutputMsg {
     pub time: i64,
     pub level: GameOutputLogLevel,
     pub text: Arc<[Arc<str>]>,
+}
+
+/// What came of looking one name up against the Mojang API.
+///
+/// The last case is the one worth being careful about. Mojang answers 429 when it is rate
+/// limiting, which says nothing about whether the account exists, and treating that as
+/// "no such account" is how someone gets told their own username isn't real.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum PlayerLookupResult {
+    Found(Uuid),
+    /// Mojang answered, and there is no account by that name.
+    NoSuchPlayer,
+    /// The API could not be asked, or would not answer. Nothing was learned.
+    Unavailable,
 }

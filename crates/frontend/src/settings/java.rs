@@ -4,28 +4,30 @@ use gpui::*;
 use gpui_component::{
     Disableable,
     input::{Input, InputEvent, InputState, NumberInput, NumberInputEvent, StepAction},
+    select::{Select, SelectEvent},
     switch::Switch,
 };
 use schema::instance::InstanceJvmBinaryConfiguration;
 
 use crate::{
-    component::path_label::PathLabel,
+    component::{java_runtime_picker, path_label::PathLabel},
     settings::{SettingGroup, SettingItem, SettingItemWidget, SettingPage},
 };
 
 pub(super) fn create_page() -> SettingPage {
     SettingPage {
         title: t::settings::java,
-        groups: vec![
-            SettingGroup {
-                title: Some(t::settings::java::defaults),
-                items: vec![
-                    SettingItem {
-                        title: t::settings::java::defaults::enable_memory,
-                        description: t::settings::java::defaults::enable_memory_desc,
-                        widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
-                            let enabled = backend.memory.as_ref().is_some_and(|memory| memory.enabled);
-                            Switch::new("enable-default-memory").checked(enabled).on_click(cx.listener(|root, val, _, cx| {
+        groups: vec![SettingGroup {
+            title: Some(t::settings::java::defaults),
+            items: vec![
+                SettingItem {
+                    title: t::settings::java::defaults::enable_memory,
+                    description: t::settings::java::defaults::enable_memory_desc,
+                    widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                        let enabled = backend.memory.as_ref().is_some_and(|memory| memory.enabled);
+                        Switch::new("enable-default-memory")
+                            .checked(enabled)
+                            .on_click(cx.listener(|root, val, _, cx| {
                                 let Some(backend) = root.backend_config().cloned() else {
                                     return;
                                 };
@@ -38,30 +40,34 @@ pub(super) fn create_page() -> SettingPage {
                                     Some(memory),
                                     backend.jvm_flags.clone(),
                                     backend.jvm_binary.clone(),
+                                    backend.java_runtime.clone(),
                                     cx,
                                 );
-                            })).into_any_element()
-                        })),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::java::defaults::memory_min,
-                        description: t::settings::java::defaults::memory_min_desc,
-                        widget: create_memory_min_widget(),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::java::defaults::memory_max,
-                        description: t::settings::java::defaults::memory_max_desc,
-                        widget: create_memory_max_widget(),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::java::defaults::enable_jvm_flags,
-                        description: t::settings::java::defaults::enable_jvm_flags_desc,
-                        widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
-                            let enabled = backend.jvm_flags.as_ref().is_some_and(|flags| flags.enabled);
-                            Switch::new("enable-default-jvm-flags").checked(enabled).on_click(cx.listener(|root, val, _, cx| {
+                            }))
+                            .into_any_element()
+                    })),
+                    ..Default::default()
+                },
+                SettingItem {
+                    title: t::settings::java::defaults::memory_min,
+                    description: t::settings::java::defaults::memory_min_desc,
+                    widget: create_memory_min_widget(),
+                    ..Default::default()
+                },
+                SettingItem {
+                    title: t::settings::java::defaults::memory_max,
+                    description: t::settings::java::defaults::memory_max_desc,
+                    widget: create_memory_max_widget(),
+                    ..Default::default()
+                },
+                SettingItem {
+                    title: t::settings::java::defaults::enable_jvm_flags,
+                    description: t::settings::java::defaults::enable_jvm_flags_desc,
+                    widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                        let enabled = backend.jvm_flags.as_ref().is_some_and(|flags| flags.enabled);
+                        Switch::new("enable-default-jvm-flags")
+                            .checked(enabled)
+                            .on_click(cx.listener(|root, val, _, cx| {
                                 let Some(backend) = root.backend_config().cloned() else {
                                     return;
                                 };
@@ -74,24 +80,28 @@ pub(super) fn create_page() -> SettingPage {
                                     backend.memory.clone(),
                                     Some(jvm_flags),
                                     backend.jvm_binary.clone(),
+                                    backend.java_runtime.clone(),
                                     cx,
                                 );
-                            })).into_any_element()
-                        })),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::java::defaults::jvm_flags,
-                        description: t::settings::java::defaults::jvm_flags_desc,
-                        widget: create_jvm_flags_widget(),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::java::defaults::enable_jvm_binary,
-                        description: t::settings::java::defaults::enable_jvm_binary_desc,
-                        widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
-                            let enabled = backend.jvm_binary.as_ref().is_some_and(|binary| binary.enabled);
-                            Switch::new("enable-default-jvm-binary").checked(enabled).on_click(cx.listener(|root, val, _, cx| {
+                            }))
+                            .into_any_element()
+                    })),
+                    ..Default::default()
+                },
+                SettingItem {
+                    title: t::settings::java::defaults::jvm_flags,
+                    description: t::settings::java::defaults::jvm_flags_desc,
+                    widget: create_jvm_flags_widget(),
+                    ..Default::default()
+                },
+                SettingItem {
+                    title: t::settings::java::defaults::enable_jvm_binary,
+                    description: t::settings::java::defaults::enable_jvm_binary_desc,
+                    widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                        let enabled = backend.jvm_binary.as_ref().is_some_and(|binary| binary.enabled);
+                        Switch::new("enable-default-jvm-binary")
+                            .checked(enabled)
+                            .on_click(cx.listener(|root, val, _, cx| {
                                 let Some(backend) = root.backend_config().cloned() else {
                                     return;
                                 };
@@ -104,22 +114,59 @@ pub(super) fn create_page() -> SettingPage {
                                     backend.memory.clone(),
                                     backend.jvm_flags.clone(),
                                     Some(jvm_binary),
+                                    backend.java_runtime.clone(),
                                     cx,
                                 );
-                            })).into_any_element()
-                        })),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::java::defaults::jvm_binary,
-                        description: t::settings::java::defaults::jvm_binary_desc,
-                        widget: create_jvm_binary_widget(),
-                        ..Default::default()
-                    },
-                ].into(),
-                searched_items: None,
-            },
-        ].into(),
+                            }))
+                            .into_any_element()
+                    })),
+                    ..Default::default()
+                },
+                SettingItem {
+                    title: t::settings::java::defaults::jvm_binary,
+                    description: t::settings::java::defaults::jvm_binary_desc,
+                    widget: create_jvm_binary_widget(),
+                    ..Default::default()
+                },
+                SettingItem {
+                    title: t::settings::java::defaults::enable_java_runtime,
+                    description: t::settings::java::defaults::enable_java_runtime_desc,
+                    widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                        let enabled = backend.java_runtime.as_ref().is_some_and(|java_runtime| java_runtime.enabled);
+                        Switch::new("enable-default-java-runtime")
+                            .checked(enabled)
+                            .on_click(cx.listener(|root, val, _, cx| {
+                                let Some(backend) = root.backend_config().cloned() else {
+                                    return;
+                                };
+                                let mut java_runtime = backend.java_runtime.unwrap_or_default();
+                                if java_runtime.enabled == *val {
+                                    return;
+                                }
+                                java_runtime.enabled = *val;
+                                root.set_launch_defaults(
+                                    backend.memory.clone(),
+                                    backend.jvm_flags.clone(),
+                                    backend.jvm_binary.clone(),
+                                    Some(java_runtime),
+                                    cx,
+                                );
+                            }))
+                            .into_any_element()
+                    })),
+                    ..Default::default()
+                },
+                SettingItem {
+                    title: t::settings::java::defaults::java_runtime,
+                    description: t::settings::java::defaults::java_runtime_desc,
+                    widget: create_java_runtime_widget(),
+                    ..Default::default()
+                },
+            ]
+            .into(),
+            searched_items: None,
+        }]
+        .into(),
         searched_groups: None,
     }
 }
@@ -137,7 +184,8 @@ fn create_memory_min_widget() -> SettingItemWidget {
         if created {
             cx.subscribe_in(&state, window, |_, state, event: &NumberInputEvent, window, cx| {
                 apply_memory_step(state, event, window, cx);
-            }).detach();
+            })
+            .detach();
             cx.subscribe(&state, |root, state, event: &InputEvent, cx| {
                 if !matches!(event, InputEvent::Change) {
                     return;
@@ -155,14 +203,14 @@ fn create_memory_min_widget() -> SettingItemWidget {
                     Some(memory),
                     backend.jvm_flags.clone(),
                     backend.jvm_binary.clone(),
+                    backend.java_runtime.clone(),
                     cx,
                 );
-            }).detach();
+            })
+            .detach();
         } else {
             let state_read = state.read(cx);
-            if state_read.value().parse::<u32>() != Ok(memory.min)
-                && !state_read.focus_handle(cx).is_focused(window)
-            {
+            if state_read.value().parse::<u32>() != Ok(memory.min) && !state_read.focus_handle(cx).is_focused(window) {
                 state.update(cx, |state, cx| {
                     state.set_value(memory.min.to_string(), window, cx);
                 });
@@ -185,7 +233,8 @@ fn create_memory_max_widget() -> SettingItemWidget {
         if created {
             cx.subscribe_in(&state, window, |_, state, event: &NumberInputEvent, window, cx| {
                 apply_memory_step(state, event, window, cx);
-            }).detach();
+            })
+            .detach();
             cx.subscribe(&state, |root, state, event: &InputEvent, cx| {
                 if !matches!(event, InputEvent::Change) {
                     return;
@@ -203,14 +252,14 @@ fn create_memory_max_widget() -> SettingItemWidget {
                     Some(memory),
                     backend.jvm_flags.clone(),
                     backend.jvm_binary.clone(),
+                    backend.java_runtime.clone(),
                     cx,
                 );
-            }).detach();
+            })
+            .detach();
         } else {
             let state_read = state.read(cx);
-            if state_read.value().parse::<u32>() != Ok(memory.max)
-                && !state_read.focus_handle(cx).is_focused(window)
-            {
+            if state_read.value().parse::<u32>() != Ok(memory.max) && !state_read.focus_handle(cx).is_focused(window) {
                 state.update(cx, |state, cx| {
                     state.set_value(memory.max.to_string(), window, cx);
                 });
@@ -220,12 +269,7 @@ fn create_memory_max_widget() -> SettingItemWidget {
     }))
 }
 
-fn apply_memory_step(
-    state: &Entity<InputState>,
-    event: &NumberInputEvent,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn apply_memory_step(state: &Entity<InputState>, event: &NumberInputEvent, window: &mut Window, cx: &mut App) {
     let NumberInputEvent::Step(step_action) = event;
     let Ok(mut value) = state.read(cx).value().parse::<u32>() else {
         return;
@@ -267,14 +311,14 @@ fn create_jvm_flags_widget() -> SettingItemWidget {
                     backend.memory.clone(),
                     Some(jvm_flags),
                     backend.jvm_binary.clone(),
+                    backend.java_runtime.clone(),
                     cx,
                 );
-            }).detach();
+            })
+            .detach();
         } else {
             let state_read = state.read(cx);
-            if &*state_read.value() != &*jvm_flags.flags
-                && !state_read.focus_handle(cx).is_focused(window)
-            {
+            if &*state_read.value() != &*jvm_flags.flags && !state_read.focus_handle(cx).is_focused(window) {
                 state.update(cx, |state, cx| {
                     state.set_value(jvm_flags.flags.to_string(), window, cx);
                 });
@@ -294,22 +338,85 @@ fn create_jvm_binary_widget() -> SettingItemWidget {
             .min_w_0()
             .flex_shrink(1.0)
             .on_click(cx.listener(|root, _, window, cx| {
-                root.select_file(t::settings::java::defaults::select_jvm_binary(), |root, path, cx| {
-                    let Some(backend) = root.backend_config().cloned() else {
-                        return;
-                    };
-                    let jvm_binary = InstanceJvmBinaryConfiguration {
-                        enabled: backend.jvm_binary.as_ref().is_some_and(|binary| binary.enabled),
-                        path,
-                    };
-                    root.set_launch_defaults(
-                        backend.memory.clone(),
-                        backend.jvm_flags.clone(),
-                        Some(jvm_binary),
-                        cx,
-                    );
-                }, window, cx);
+                root.select_file(
+                    t::settings::java::defaults::select_jvm_binary(),
+                    |root, path, cx| {
+                        let Some(backend) = root.backend_config().cloned() else {
+                            return;
+                        };
+                        let jvm_binary = InstanceJvmBinaryConfiguration {
+                            enabled: backend.jvm_binary.as_ref().is_some_and(|binary| binary.enabled),
+                            path,
+                        };
+                        root.set_launch_defaults(
+                            backend.memory.clone(),
+                            backend.jvm_flags.clone(),
+                            Some(jvm_binary),
+                            backend.java_runtime.clone(),
+                            cx,
+                        );
+                    },
+                    window,
+                    cx,
+                );
             }))
+            .into_any_element()
+    }))
+}
+
+/// The launcher-wide default Minecraft Java runtime. The picker is filled from the backend
+/// once, the first time the row renders, since the list only changes when Mojang publishes
+/// a new runtime and reopening the settings window is enough to pick that up.
+fn create_java_runtime_widget() -> SettingItemWidget {
+    SettingItemWidget::Backend(Rc::new(|backend, window, cx| {
+        let java_runtime = backend.java_runtime.clone().unwrap_or_default();
+        let selected = java_runtime.component.clone();
+
+        let mut created = false;
+        let state = window.use_keyed_state("default-java-runtime", cx, |window, cx| {
+            created = true;
+            java_runtime_picker::empty_select(selected, window, cx)
+        });
+
+        if created {
+            // Deferred, because this runs while the settings root is being rendered, so it's
+            // already being updated, and updating it again from here panics
+            cx.defer_in(window, {
+                let state = state.clone();
+                move |root, window, cx| {
+                    let backend_handle = root.backend_handle.clone();
+                    // Kept on the root, since dropping a task cancels it
+                    root._java_runtimes_task = cx.spawn_in(window, async move |_, cx| {
+                        let runtimes = java_runtime_picker::request_runtimes(&backend_handle).await.unwrap_or_default();
+                        _ = cx.update(|window, cx| java_runtime_picker::fill_select(&state, &runtimes, window, cx));
+                    });
+                }
+            });
+
+            cx.subscribe(&state, |root, _, event: &SelectEvent<_>, cx| {
+                let SelectEvent::Confirm(Some(component)) = event else {
+                    return;
+                };
+                let Some(backend) = root.backend_config().cloned() else {
+                    return;
+                };
+                let mut java_runtime = backend.java_runtime.clone().unwrap_or_default();
+                if java_runtime.enabled && java_runtime.component == *component {
+                    return;
+                }
+                // Turning the row on isn't the user picking a runtime, so an unchanged
+                // component leaves the switch wherever the user had it
+                java_runtime.component = *component;
+                root.set_launch_defaults(backend.memory, backend.jvm_flags, backend.jvm_binary, Some(java_runtime), cx);
+            })
+            .detach();
+        } else if state.read(cx).selected_value() != Some(&selected) {
+            state.update(cx, |state, cx| state.set_selected_value(&selected, window, cx));
+        }
+
+        Select::new(&state)
+            .menu_width(px(280.0))
+            .disabled(!java_runtime.enabled)
             .into_any_element()
     }))
 }

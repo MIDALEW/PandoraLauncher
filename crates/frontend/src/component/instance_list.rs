@@ -1,16 +1,32 @@
 use std::sync::Arc;
 
-use bridge::{instance::InstanceStatus, message::MessageToBackend};
+use bridge::{handle::BackendHandle, instance::InstanceStatus, message::MessageToBackend};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Icon, Sizable, StyledExt, button::{Button, ButtonVariants}, h_flex, menu::{DropdownMenu, PopupMenuItem}, separator::Separator, table::{Column, ColumnSort, TableDelegate, TableState}, v_flex
+    ActiveTheme, Icon, Sizable, StyledExt,
+    button::{Button, ButtonVariants},
+    h_flex,
+    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+    separator::Separator,
+    table::{Column, ColumnSort, TableDelegate, TableState},
+    v_flex,
 };
 use indexmap::IndexMap;
+use rustc_hash::FxHashMap;
 
 use crate::{
-    component::{clipped_element::AnimatedClippedElement, reorderable::{Reorderable, ReorderableDragInfo, ReorderableState, SimpleDragPreview}, responsive_grid::ResponsiveGrid}, entity::{
-        DataEntities, instance::{InstanceAddedEvent, InstanceEntry, InstanceModifiedEvent, InstanceRemovedEvent}
-    }, icon::PandoraIcon, interface_config::InterfaceConfig, png_render_cache, root, ui
+    component::{
+        clipped_element::AnimatedClippedElement,
+        reorderable::{CardDragInfo, Reorderable, ReorderableDragInfo, ReorderableState, SimpleDragPreview},
+        responsive_grid::ResponsiveGrid,
+    },
+    entity::{
+        DataEntities,
+        instance::{InstanceAddedEvent, InstanceEntry, InstanceModifiedEvent, InstanceRemovedEvent},
+    },
+    icon::PandoraIcon,
+    interface_config::InterfaceConfig,
+    modals, png_render_cache, root, ui,
 };
 
 pub struct InstanceList {
@@ -26,41 +42,46 @@ pub struct InstanceList {
 impl InstanceList {
     pub fn create_table(data: &DataEntities, window: &mut Window, cx: &mut App) -> Entity<TableState<Self>> {
         let instances = data.instances.clone();
-        let items = instances.read(cx).entries.values().filter_map(|i| {
-            let entry = i.read(cx).clone();
-            if entry.name == schema::quickplay::INSTANCE_NAME {
-                None
-            } else {
-                Some(entry)
-            }
-        }).collect();
+        let items = instances
+            .read(cx)
+            .entries
+            .values()
+            .filter_map(|i| {
+                let entry = i.read(cx).clone();
+                if entry.is_regular_instance() { Some(entry) } else { None }
+            })
+            .collect();
         cx.new(|cx| {
-            let _instance_added_subscription = cx.subscribe::<_, InstanceAddedEvent>(&instances, |table: &mut TableState<InstanceList>, _, event, cx| {
-                if event.instance.name == schema::quickplay::INSTANCE_NAME {
-                    return;
-                }
-                table.delegate_mut().items.insert(0, event.instance.clone());
-                cx.notify();
-            });
-            let _instance_removed_subscription = cx.subscribe::<_, InstanceRemovedEvent>(&instances, |table, _, event, cx| {
-                table.delegate_mut().items.retain(|instance| {
-                    instance.id != event.id
-                });
-                cx.notify();
-            });
-            let _instance_modified_subscription = cx.subscribe::<_, InstanceModifiedEvent>(&instances, |table, _, event, cx| {
-                if let Some(entry) = table.delegate_mut().items.iter_mut().find(|entry| entry.id == event.instance.id) {
-                    *entry = event.instance.clone();
+            let _instance_added_subscription = cx.subscribe::<_, InstanceAddedEvent>(
+                &instances,
+                |table: &mut TableState<InstanceList>, _, event, cx| {
+                    if !event.instance.is_regular_instance() {
+                        return;
+                    }
+                    table.delegate_mut().items.insert(0, event.instance.clone());
                     cx.notify();
-                }
-            });
+                },
+            );
+            let _instance_removed_subscription =
+                cx.subscribe::<_, InstanceRemovedEvent>(&instances, |table, _, event, cx| {
+                    table.delegate_mut().items.retain(|instance| instance.id != event.id);
+                    cx.notify();
+                });
+            let _instance_modified_subscription =
+                cx.subscribe::<_, InstanceModifiedEvent>(&instances, |table, _, event, cx| {
+                    let items = &mut table.delegate_mut().items;
+                    if let Some(entry) = items.iter_mut().find(|entry| entry.id == event.instance.id) {
+                        *entry = event.instance.clone();
+                        cx.notify();
+                    } else if event.instance.is_regular_instance() {
+                        // The old quickplay instance only becomes listable once it's carried over
+                        items.insert(0, event.instance.clone());
+                        cx.notify();
+                    }
+                });
             let instance_list = Self {
                 columns: vec![
-                    Column::new("controls", "")
-                        .width(150.)
-                        .fixed_left()
-                        .movable(false)
-                        .resizable(false),
+                    Column::new("controls", "").width(190.).fixed_left().movable(false).resizable(false),
                     Column::new("name", t::instance::name())
                         .width(150.)
                         .fixed_left()
@@ -71,10 +92,8 @@ impl InstanceList {
                         .fixed_left()
                         .sortable()
                         .resizable(true),
-                    Column::new("loader", t::instance::modloader())
-                        .width(150.)
-                        .fixed_left()
-                        .resizable(true),
+                    Column::new("loader", t::instance::modloader()).width(150.).fixed_left().resizable(true),
+                    Column::new("remove", "").width(44.).fixed_left().movable(false).resizable(false),
                 ],
                 items,
                 reorderable_state: ReorderableState::new(window, cx),
@@ -88,20 +107,49 @@ impl InstanceList {
     }
 
     pub fn render_cards(&self, cx: &mut App) -> AnyElement {
-        let mut by_group = IndexMap::<Option<Arc<str>>, Vec<Div>>::default();
-
+        let mut members = IndexMap::<Option<Arc<str>>, Vec<&InstanceEntry>>::default();
         for item in &self.items {
-            let group = item.configuration.group.clone();
-            let rendered = self.render_card(item, cx);
-            by_group.entry(group).or_default().push(rendered);
+            members.entry(item.configuration.group.clone()).or_default().push(item);
+        }
+        let card_ordering = &InterfaceConfig::get(cx).instance_card_order;
+        for group in members.values_mut() {
+            group.sort_by(|a, b| {
+                let pos_a = card_ordering.iter().position(|name| name == &a.name);
+                let pos_b = card_ordering.iter().position(|name| name == &b.name);
+                match (pos_a, pos_b) {
+                    (Some(pa), Some(pb)) => pa.cmp(&pb),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => preset_position(a).cmp(&preset_position(b)),
+                }
+            });
         }
 
-        let size = Size::new(
-            gpui::AvailableSpace::MinContent,
-            gpui::AvailableSpace::MinContent
-        );
-        if by_group.len() == 1 {
-            ResponsiveGrid::new(size).size_full().gap_4().children(by_group.into_iter().next().unwrap().1).into_any_element()
+        let mut menus = FxHashMap::default();
+        let mut by_group = IndexMap::<Option<Arc<str>>, Vec<AnyElement>>::default();
+        for (group, items) in members {
+            if let Some(group) = &group {
+                let members = items.iter().map(|item| (item.id, item.name.clone())).collect();
+                menus.insert(
+                    group.clone(),
+                    GroupMenu {
+                        members,
+                        backend_handle: self.data.backend_handle.clone(),
+                    },
+                );
+            }
+            let cards = items.into_iter().map(|item| self.render_card(item, cx).into_any_element()).collect();
+            by_group.insert(group, cards);
+        }
+
+        let size = Size::new(AvailableSpace::Definite(px(256.0)), AvailableSpace::MinContent);
+        // Groups get headers whenever there is one at all, so a lone group can still be collapsed
+        if by_group.len() == 1 && by_group.contains_key(&None) {
+            ResponsiveGrid::new(size)
+                .size_full()
+                .gap_4()
+                .children(by_group.into_iter().next().unwrap().1)
+                .into_any_element()
         } else {
             let size_without_no_group = if by_group.contains_key(&None) {
                 by_group.len() - 1
@@ -111,10 +159,16 @@ impl InstanceList {
 
             let ordering = &InterfaceConfig::get(cx).instance_group_order;
 
-            by_group.sort_by_cached_key(|group_name, _| if let Some(group_name) = group_name {
-                ordering.iter().position(|ordering_name| ordering_name == group_name).map(|v| v+1).unwrap_or(0)
-            } else {
-                std::usize::MAX
+            by_group.sort_by_cached_key(|group_name, _| {
+                if let Some(group_name) = group_name {
+                    ordering
+                        .iter()
+                        .position(|ordering_name| ordering_name == group_name)
+                        .map(|v| v + 1)
+                        .unwrap_or(0)
+                } else {
+                    std::usize::MAX
+                }
             });
 
             if size_without_no_group == 1 {
@@ -122,8 +176,9 @@ impl InstanceList {
                     .w_full()
                     .gap_2()
                     .children(by_group.into_iter().map(|(group_name, children)| {
+                        let menu = group_name.as_ref().and_then(|group| menus.remove(group));
                         let group_name = group_name.clone().map(SharedString::from).unwrap_or("No Group".into());
-                        Self::render_card_group(group_name, children, cx, None)
+                        Self::render_card_group(group_name, children, menu, self.data.backend_handle.clone(), cx, None)
                     }))
                     .into_any_element()
             } else {
@@ -135,7 +190,7 @@ impl InstanceList {
 
                         // Move element
                         let Some((key, value)) = by_group.shift_remove_index(from) else {
-                            return
+                            return;
                         };
                         by_group.shift_insert(to, key, value);
 
@@ -152,83 +207,140 @@ impl InstanceList {
 
                 let no_group_children = by_group.swap_remove(&None);
 
-                let reorderable = Reorderable::new(&self.reorderable_state, by_group.len(), cx, move |render_index, info, _, cx| {
-                    let Some((group_name, children)) = by_group.get_index_mut(render_index) else {
-                        return div().into_any_element();
-                    };
-                    let Some(group_name) = group_name.clone().map(SharedString::from) else {
-                        return div().into_any_element();
-                    };
-                    Self::render_card_group(group_name, std::mem::take(children), cx, Some(info))
-                }).w_full().v_flex().gap_2().into_any_element();
+                let backend_handle = self.data.backend_handle.clone();
+                let reorderable =
+                    Reorderable::new(&self.reorderable_state, by_group.len(), cx, move |render_index, info, _, cx| {
+                        let Some((group_name, children)) = by_group.get_index_mut(render_index) else {
+                            return div().into_any_element();
+                        };
+                        let Some(group) = group_name.clone() else {
+                            return div().into_any_element();
+                        };
+                        let menu = menus.get(&group).cloned();
+                        Self::render_card_group(group.into(), std::mem::take(children), menu, backend_handle.clone(), cx, Some(info))
+                    })
+                    .w_full()
+                    .v_flex()
+                    .gap_2()
+                    .into_any_element();
 
                 v_flex()
                     .w_full()
                     .gap_2()
                     .child(reorderable)
                     .when_some(no_group_children, |this, no_group_children| {
-                        this.child(Self::render_card_group("No Group".into(), no_group_children, cx, None))
+                        this.child(Self::render_card_group("No Group".into(), no_group_children, None, self.data.backend_handle.clone(), cx, None))
                     })
                     .into_any_element()
             }
         }
     }
 
-    pub(crate) fn render_card_group(group_name: SharedString, children: Vec<Div>, cx: &mut App, drag_info: Option<ReorderableDragInfo>) -> AnyElement {
-        let size = Size::new(
-            gpui::AvailableSpace::MinContent,
-            gpui::AvailableSpace::MinContent
-        );
+    fn render_card_group(
+        group_name: SharedString,
+        children: Vec<AnyElement>,
+        menu: Option<GroupMenu>,
+        backend_handle: BackendHandle,
+        cx: &mut App,
+        drag_info: Option<ReorderableDragInfo>,
+    ) -> AnyElement {
+        let size = Size::new(AvailableSpace::Definite(px(256.0)), AvailableSpace::MinContent);
 
         let open = !InterfaceConfig::get(cx).instance_groups_closed.contains(&group_name);
+        let group_target = (group_name != "No Group").then(|| group_name.to_string().into());
+        let backend = backend_handle.clone();
 
         v_flex()
-            .child(h_flex()
-                .pb_1()
-                .gap_2()
-                .when_some(drag_info, |this, drag_info| {
-                    this.child(drag_info.create_grip(cx, {
-                        let group_name = group_name.clone();
-                        move |_: &ReorderableDragInfo, _, _, cx| {
-                            cx.new(|_| SimpleDragPreview {
-                                name: group_name.clone()
-                            })
+            .child(
+                h_flex()
+                    .pb_1()
+                    .gap_2()
+                    .drag_over(move |style, drag: &CardDragInfo, _, cx| {
+                        if !drag.is_server {
+                            style.bg(cx.theme().primary.opacity(0.12)).rounded(cx.theme().radius)
+                        } else {
+                            style
                         }
-                    }))
-                })
-                .child(group_name.clone())
-                .child(h_flex()
-                    .child(Button::new((group_name.clone(), 0x23B40E19))
-                        .ghost()
-                        .small()
-                        .icon(PandoraIcon::Menu))
-                    .child(Button::new((group_name.clone(), 0x23B40E18))
-                        .ghost()
-                        .small()
-                        .icon(if open { PandoraIcon::ChevronDown } else { PandoraIcon::ChevronLeft })
-                        .on_click({
-                            let group_name = group_name.clone();
-                            move |_, _, cx| {
-                                if open {
-                                    InterfaceConfig::get_mut(cx).instance_groups_closed.insert(group_name.clone());
-                                } else {
-                                    InterfaceConfig::get_mut(cx).instance_groups_closed.remove(&group_name);
-                                }
+                    })
+                    .on_drop({
+                        let backend = backend.clone();
+                        let group_target = group_target.clone();
+                        let target_group_str = group_target.as_ref().map(|g: &Arc<str>| SharedString::from(g.clone()));
+                        move |drag: &CardDragInfo, window, _cx| {
+                            if drag.is_server {
+                                return;
                             }
-                        })))
+                            if drag.current_group != target_group_str {
+                                backend.send(MessageToBackend::MoveInstanceToGroup {
+                                    instance_id: drag.id,
+                                    group: group_target.clone().unwrap_or_else(|| "".into()),
+                                });
+                                window.refresh();
+                            }
+                        }
+                    })
+                    .when_some(drag_info, |this, drag_info| {
+                        this.child(drag_info.create_grip(cx, {
+                            let group_name = group_name.clone();
+                            move |_: &ReorderableDragInfo, _, _, cx| {
+                                cx.new(|_| SimpleDragPreview {
+                                    name: group_name.clone(),
+                                })
+                            }
+                        }))
+                    })
+                    .child(group_name.clone())
+                    .child(
+                        h_flex()
+                            .when_some(menu, |this, menu| {
+                                this.child(
+                                    Button::new((group_name.clone(), 0x23B40E19))
+                                        .ghost()
+                                        .small()
+                                        .icon(PandoraIcon::Menu)
+                                        .dropdown_menu_with_anchor(Anchor::TopLeft, {
+                                            let group_name = group_name.clone();
+                                            move |this, _, _| menu.build(this, group_name.clone())
+                                        }),
+                                )
+                            })
+                            .child(
+                                Button::new((group_name.clone(), 0x23B40E18))
+                                    .ghost()
+                                    .small()
+                                    .icon(if open {
+                                        PandoraIcon::ChevronDown
+                                    } else {
+                                        PandoraIcon::ChevronLeft
+                                    })
+                                    .on_click({
+                                        let group_name = group_name.clone();
+                                        move |_, _, cx| {
+                                            if open {
+                                                InterfaceConfig::get_mut(cx)
+                                                    .instance_groups_closed
+                                                    .insert(group_name.clone());
+                                            } else {
+                                                InterfaceConfig::get_mut(cx).instance_groups_closed.remove(&group_name);
+                                            }
+                                        }
+                                    }),
+                            ),
+                    ),
             )
             .child(Separator::horizontal().pb_2())
-            .child(AnimatedClippedElement::new(
-                (group_name, 0x23B40E17).into(),
-                open,
-                move |amount| {
-                    ResponsiveGrid::new(size).size_full().gap_4().children(children).opacity(amount).into_any_element()
-                }
-            ))
+            .child(AnimatedClippedElement::new((group_name, 0x23B40E17).into(), open, move |amount| {
+                ResponsiveGrid::new(size)
+                    .size_full()
+                    .gap_4()
+                    .children(children)
+                    .opacity(amount)
+                    .into_any_element()
+            }))
             .into_any_element()
     }
 
-    fn render_card(&self, item: &InstanceEntry, cx: &mut App) -> Div {
+    fn render_card(&self, item: &InstanceEntry, cx: &mut App) -> Stateful<Div> {
         let index = item.id.index;
         let loader_and_version = format!(
             "{} {}",
@@ -239,11 +351,13 @@ impl InstanceList {
         let icon = if let Some(icon) = item.icon.clone() {
             let transform = png_render_cache::ImageTransformation::Resize { width: 64, height: 64 };
             png_render_cache::render_with_transform(icon, transform, cx)
-                .rounded(cx.theme().radius).size_16().min_w_16().min_h_16().into_any_element()
+                .rounded(cx.theme().radius)
+                .size_16()
+                .min_w_16()
+                .min_h_16()
+                .into_any_element()
         } else {
-            let icon_path = item.configuration.instance_fallback_icon
-                .map(|s| s.as_str())
-                .unwrap_or("icons/box.svg");
+            let icon_path = item.configuration.instance_fallback_icon.map(|s| s.as_str()).unwrap_or("icons/box.svg");
             Icon::default().path(icon_path).size_16().min_w_16().min_h_16().into_any_element()
         };
 
@@ -257,22 +371,88 @@ impl InstanceList {
                 let instance = item.clone();
                 let data = self.data.clone();
                 move |this, _window, _cx| {
-                    this
-                        .item(PopupMenuItem::new("Move to Group").on_click({
-                            let instance_id = instance.id;
-                            let instance_name = instance.name.clone();
-                            let instances = data.instances.clone();
-                            let backend_handle = data.backend_handle.clone();
-                            move |_, window, cx| {
-                                crate::modals::move_instance_to_group::open_move_instance_to_group_modal(instance_id,
-                                    instance_name.clone(), instances.clone(), backend_handle.clone(), window, cx);
-                            }
-                        }))
+                    this.item(PopupMenuItem::new("Move to Group").on_click({
+                        let instance_id = instance.id;
+                        let instance_name = instance.name.clone();
+                        let instances = data.instances.clone();
+                        let backend_handle = data.backend_handle.clone();
+                        move |_, window, cx| {
+                            crate::modals::move_instance_to_group::open_move_instance_to_group_modal(
+                                instance_id,
+                                instance_name.clone(),
+                                instances.clone(),
+                                backend_handle.clone(),
+                                window,
+                                cx,
+                            );
+                        }
+                    }))
+                    .item(PopupMenuItem::new(t::common::rename()).on_click({
+                        let instance_id = instance.id;
+                        let instance_name = instance.name.clone();
+                        let backend_handle = data.backend_handle.clone();
+                        move |_, window, cx| {
+                            modals::rename_instance::open_rename_instance(
+                                instance_id,
+                                instance_name.clone(),
+                                backend_handle.clone(),
+                                window,
+                                cx,
+                            );
+                        }
+                    }))
+                    .item(PopupMenuItem::new(t::instance::select_icon()).on_click({
+                        let instance_id = instance.id;
+                        let backend_handle = data.backend_handle.clone();
+                        move |_, window, cx| {
+                            let backend_handle = backend_handle.clone();
+                            crate::modals::select_icon::open_select_icon(
+                                Box::new(move |icon, _| {
+                                    backend_handle.send(MessageToBackend::SetInstanceIcon {
+                                        id: instance_id,
+                                        icon: Some(icon),
+                                    });
+                                }),
+                                window,
+                                cx,
+                            );
+                        }
+                    }))
+                    .separator()
+                    .item(delete_menu_item(t::instance::delete()).on_click({
+                        let instance_id = instance.id;
+                        let instance_name = instance.name.clone();
+                        let backend_handle = data.backend_handle.clone();
+                        move |_, window, cx| {
+                            // Menu items are handed an empty click event, so the shift state has
+                            // to come from the window instead
+                            delete_instance(
+                                instance_id,
+                                &instance_name,
+                                &backend_handle,
+                                window.modifiers().shift,
+                                window,
+                                cx,
+                            );
+                        }
+                    }))
                 }
             });
 
+        let drag_info = CardDragInfo {
+            id: item.id,
+            name: item.name.clone(),
+            is_server: false,
+            current_group: item.configuration.group.clone().map(SharedString::from),
+        };
+        let target_id = item.id;
+        let target_name = item.name.clone();
+        let target_group = item.configuration.group.clone().map(SharedString::from);
+        let backend_handle = self.data.backend_handle.clone();
+
         let theme = cx.theme();
         v_flex()
+            .id(("instance-card", index))
             .flex_1()
             .p_2()
             .gap_2()
@@ -281,29 +461,73 @@ impl InstanceList {
             .border_1()
             .border_color(theme.border)
             .rounded(theme.radius_lg)
-            .child(div().absolute().right_2().top_2().child(menu))
-            .child(h_flex()
-                .w_full()
-                .gap_2()
-                .child(icon)
-                .child(v_flex()
-                    .truncate()
-                    .w_full()
-                    .child(item.name.clone())
-                    .child(loader_and_version)
-                    .pr_6()
-                )
-            ).child(h_flex()
-                .gap_2()
-                .child(play_button.flex_1().small())
-                .child(Button::new(("view", index)).flex_1().small().info().label(t::instance::view()).on_click({
-                    let name = item.name.clone();
-                    move |_, window, cx| {
-                        root::switch_page(ui::PageType::InstancePage { name: name.clone() },
-                            &[ui::PageType::Instances], window, cx);
+            .cursor_grab()
+            .on_drag(drag_info, move |info: &CardDragInfo, _, _, cx| {
+                cx.new(|_| SimpleDragPreview {
+                    name: info.name.clone(),
+                })
+            })
+            .drag_over(move |style, drag: &CardDragInfo, _, cx| {
+                if !drag.is_server && drag.id != target_id {
+                    style.border_color(cx.theme().primary).bg(cx.theme().primary.opacity(0.06))
+                } else {
+                    style
+                }
+            })
+            .on_drop({
+                let backend_handle = backend_handle.clone();
+                let target_group = target_group.clone();
+                let target_name = target_name.clone();
+                move |drag: &CardDragInfo, window, cx| {
+                    if drag.is_server || drag.id == target_id {
+                        return;
                     }
-                })))
-
+                    if drag.current_group != target_group {
+                        backend_handle.send(MessageToBackend::MoveInstanceToGroup {
+                            instance_id: drag.id,
+                            group: target_group.as_ref().map(|g| g.to_string().into()).unwrap_or_else(|| "".into()),
+                        });
+                    }
+                    let config = InterfaceConfig::get_mut(cx);
+                    config.instance_card_order.retain(|n| n != &drag.name);
+                    if let Some(pos) = config.instance_card_order.iter().position(|n| n == &target_name) {
+                        config.instance_card_order.insert(pos, drag.name.clone());
+                    } else {
+                        config.instance_card_order.push(target_name.clone());
+                        config.instance_card_order.push(drag.name.clone());
+                    }
+                    window.refresh();
+                }
+            })
+            .child(div().absolute().right_2().top_2().child(menu))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(icon)
+                    .child(v_flex().truncate().w_full().child(item.name.clone()).child(loader_and_version).pr_6()),
+            )
+            .child(
+                h_flex().gap_2().child(play_button.flex_1().small()).child(
+                    Button::new(("view", index))
+                        .flex_1()
+                        .small()
+                        .info()
+                        .icon(PandoraIcon::Settings2)
+                        .label(t::instance::view())
+                        .on_click({
+                            let name = item.name.clone();
+                            move |_, window, cx| {
+                                root::switch_page(
+                                    ui::PageType::InstancePage { name: name.clone() },
+                                    &[ui::PageType::Instances],
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }),
+                ),
+            )
     }
 }
 
@@ -334,15 +558,28 @@ impl TableDelegate for InstanceList {
                     _ => lexical_sort::natural_lexical_cmp(&a.name, &b.name),
                 }),
                 "version" => self.items.sort_by(|a, b| match sort {
-                    ColumnSort::Descending => lexical_sort::natural_lexical_cmp(&a.configuration.minecraft_version, &b.configuration.minecraft_version).reverse(),
-                    _ => lexical_sort::natural_lexical_cmp(&a.configuration.minecraft_version, &b.configuration.minecraft_version),
+                    ColumnSort::Descending => lexical_sort::natural_lexical_cmp(
+                        &a.configuration.minecraft_version,
+                        &b.configuration.minecraft_version,
+                    )
+                    .reverse(),
+                    _ => lexical_sort::natural_lexical_cmp(
+                        &a.configuration.minecraft_version,
+                        &b.configuration.minecraft_version,
+                    ),
                 }),
                 _ => {},
             }
         }
     }
 
-    fn render_td(&mut self, row_ix: usize, col_ix: usize, _window: &mut Window, _cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+    fn render_td(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        _window: &mut Window,
+        _cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
         let item = &self.items[row_ix];
         if let Some(col) = self.columns.get(col_ix) {
             match col.key.as_ref() {
@@ -355,17 +592,50 @@ impl TableDelegate for InstanceList {
                         .size_full()
                         .gap_2()
                         .border_r_4()
-                        .child(play_button.w_1_2().small())
-                        .child(Button::new("view").w_1_2().small().info().label(t::instance::view()).on_click({
+                        .child(play_button.flex_1().small())
+                        .child(Button::new("view").flex_1().small().info().label(t::instance::view()).on_click({
                             let name = item.name.clone();
                             move |_, window, cx| {
-                                root::switch_page(ui::PageType::InstancePage { name: name.clone() },
-                                    &[ui::PageType::Instances], window, cx);
+                                root::switch_page(
+                                    ui::PageType::InstancePage { name: name.clone() },
+                                    &[ui::PageType::Instances],
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }))
+                        .child(Button::new("open-folder").compact().small().icon(PandoraIcon::FolderOpen).on_click({
+                            let folder = item.dot_minecraft_folder.clone();
+                            move |_, window, cx| {
+                                cx.stop_propagation();
+                                window.prevent_default();
+                                crate::open_folder(&folder, window, cx);
                             }
                         }))
                         .into_any_element()
                 },
                 "loader" => item.configuration.loader.pretty_name().into_any_element(),
+                "remove" => {
+                    let backend_handle = self.data.backend_handle.clone();
+                    let id = item.id;
+                    let name = item.name.clone();
+                    h_flex()
+                        .size_full()
+                        .items_center()
+                        .child(
+                            Button::new(("remove", row_ix))
+                                .danger()
+                                .small()
+                                .compact()
+                                .icon(Icon::default().path("icons/trash-2.svg"))
+                                .on_click(move |click: &ClickEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    window.prevent_default();
+                                    delete_instance(id, &name, &backend_handle, click.modifiers().shift, window, cx);
+                                }),
+                        )
+                        .into_any_element()
+                },
                 _ => t::common::unknown().into_any_element(),
             }
         } else {
@@ -374,40 +644,104 @@ impl TableDelegate for InstanceList {
     }
 }
 
+/// Where an instance sits in its group ahead of the rest: the presets keep their own order in
+/// their group, whichever of them was played last.
+fn preset_position(item: &InstanceEntry) -> usize {
+    match (&item.configuration.group, item.configuration.preset) {
+        (Some(group), Some(preset)) if &**group == schema::quickplay::GROUP_NAME => preset.order(),
+        _ => usize::MAX,
+    }
+}
+
+/// The actions on a group's header menu, over the instances in it.
+#[derive(Clone)]
+struct GroupMenu {
+    members: Vec<(bridge::instance::InstanceID, SharedString)>,
+    backend_handle: bridge::handle::BackendHandle,
+}
+
+impl GroupMenu {
+    fn build(&self, menu: PopupMenu, group_name: SharedString) -> PopupMenu {
+        menu.item(PopupMenuItem::new(t::instance::group::ungroup()).on_click({
+            let menu = self.clone();
+            let group_name = group_name.clone();
+            move |_, _, cx| {
+                for (instance_id, _) in &menu.members {
+                    menu.backend_handle.send(MessageToBackend::MoveInstanceToGroup {
+                        instance_id: *instance_id,
+                        group: "".into(),
+                    });
+                }
+                modals::delete_group::forget_group(&group_name, cx);
+            }
+        }))
+        .separator()
+        .item(delete_menu_item(t::instance::group::delete()).on_click({
+            let menu = self.clone();
+            move |_, window, cx| {
+                modals::delete_group::open_delete_group(
+                    group_name.clone(),
+                    menu.members.clone(),
+                    menu.backend_handle.clone(),
+                    window,
+                    cx,
+                );
+            }
+        }))
+    }
+}
+
+/// Shift-clicking skips the confirmation when the user has enabled quick deletion.
+/// A destructive popup menu entry, drawn in the theme's danger colour so it stands apart from the
+/// harmless actions above it.
+pub fn delete_menu_item(label: &'static str) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, cx| {
+        let danger = cx.theme().danger;
+        h_flex()
+            .gap_2()
+            .text_color(danger)
+            .child(Icon::new(PandoraIcon::Trash2).size_4().text_color(danger))
+            .child(label)
+    })
+}
+
+pub fn delete_instance(
+    id: bridge::instance::InstanceID,
+    name: &SharedString,
+    backend_handle: &bridge::handle::BackendHandle,
+    shift: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if shift && InterfaceConfig::get(cx).quick_delete_instance {
+        backend_handle.send(MessageToBackend::DeleteInstance { id });
+    } else {
+        modals::delete_instance::open_delete_instance(id, name.clone(), backend_handle.clone(), window, cx);
+    }
+}
+
 fn render_play_button(item: &InstanceEntry, index: usize, data: DataEntities) -> Button {
     let name = item.name.clone();
     let id = item.id;
     match item.status {
-        InstanceStatus::NotRunning => {
-            Button::new(("start_instance", index))
-                .success()
-                .label(t::instance::start::label())
-                .on_click(
-                move |_, window, cx| {
-                    root::start_instance(id, name.clone(), None, &data, window, cx);
-                },
-            )
-        },
-        InstanceStatus::Launching => {
-            Button::new(("launching", index))
-                .warning()
-                .label("...")
-        },
-        InstanceStatus::Stopping => {
-            Button::new(("launching", index))
-                .danger()
-                .label("...")
-        },
-        InstanceStatus::Running => {
-            Button::new(("kill_instance", index))
-                .danger()
-                .label(t::instance::kill())
-                .on_click({
-                    let backend_handle = data.backend_handle.clone();
-                    move |_, _, _| {
-                        backend_handle.send(MessageToBackend::KillInstance { id });
-                    }
-                })
-        },
+        InstanceStatus::NotRunning => Button::new(("start_instance", index))
+            .success()
+            .icon(PandoraIcon::Play)
+            .label(t::instance::start::label())
+            .on_click(move |_, window, cx| {
+                root::start_instance(id, name.clone(), None, &data, window, cx);
+            }),
+        InstanceStatus::Launching => Button::new(("launching", index)).warning().label("..."),
+        InstanceStatus::Stopping => Button::new(("launching", index)).danger().label("..."),
+        InstanceStatus::Running => Button::new(("kill_instance", index))
+            .danger()
+            .icon(PandoraIcon::Close)
+            .label(t::instance::kill())
+            .on_click({
+                let backend_handle = data.backend_handle.clone();
+                move |_, _, _| {
+                    backend_handle.send(MessageToBackend::KillInstance { id });
+                }
+            }),
     }
 }

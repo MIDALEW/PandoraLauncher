@@ -2,8 +2,15 @@ name: CD
 
 permissions:
   contents: write
+  issues: write
 
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release (e.g., v3.0.3)'
+        required: true
+        type: string
   push:
     tags:
       - "v*"
@@ -23,7 +30,7 @@ jobs:
             targets: x86_64-pc-windows-msvc
             buildscript: ./scripts/build_windows.sh
           - os_name: MacOS-arm64
-            os: macos-latest
+            os: macos-26-intel
             targets: aarch64-apple-darwin,x86_64-apple-darwin
             buildscript: ./scripts/build_mac.sh
 
@@ -37,6 +44,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.platform.targets }}
+
+      - name: Vendor dependencies
+        run: ./vendor.sh
+        shell: bash
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -52,7 +63,7 @@ jobs:
           PANDORA_UPDATE_PUBKEY: ${{ secrets.SIGNER_PUBLIC_KEY }}
           GITHUB_REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
           PANDORA_DISTRIBUTION: official
-        run: ${{ matrix.platform.buildscript }} ${{ github.ref_name }}
+        run: ${{ matrix.platform.buildscript }} ${{ github.event.inputs.version || github.ref_name }}
         shell: bash
 
       - name: Upload artifacts
@@ -60,18 +71,36 @@ jobs:
         with:
           name: artifacts-${{ matrix.platform.os_name }}
           path: dist/*
+
   release:
     needs: [build]
     runs-on: ubuntu-latest
     steps:
-      - name: Download artifacts
+      - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
           path: ./artifacts
+
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
           fail_on_unmatched_files: true
+          tag_name: ${{ github.event.inputs.version || github.ref_name }}
           files: ./artifacts/**/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload update manifests
+        run: |
+          find ./artifacts -name "update_*.json" -type f
+
+      - name: Upload update manifests
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.version || github.ref_name }}
+          files: |
+            ./artifacts/**/update_macos.json
+            ./artifacts/**/update_linux.json
+            ./artifacts/**/update_windows.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

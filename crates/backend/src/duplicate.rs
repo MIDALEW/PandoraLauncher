@@ -1,10 +1,16 @@
-use std::{fs, io::{Error, ErrorKind, Read, Write, Result}, path::{Path, PathBuf}, sync::Arc};
 use sha1::Digest;
+use std::{
+    fs,
+    io::{Error, ErrorKind, Read, Result, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use bridge::{
     instance::InstanceID,
     modal_action::{ModalAction, ProgressTrackerFinishType},
 };
+use ustr::Ustr;
 
 use crate::BackendState;
 
@@ -15,7 +21,8 @@ fn find_content_library_path(content_library_dir: &Path, hash: [u8; 20], path: &
         return Some(lib_path);
     }
 
-    let disabled_extension = path.file_name()
+    let disabled_extension = path
+        .file_name()
         .and_then(|s| s.to_str())
         .and_then(|filename| filename.strip_suffix(".disabled"))
         .and_then(|base| Path::new(base).extension())
@@ -149,10 +156,14 @@ fn duplicate_with_content_library(
 
         // If the source_path was hard linked from the content library
         // We will make the duplicated file also hard linked
-        if let Ok(source_metadata) = crate::fs::FileMetadata::new(source_path) && source_metadata.number_of_links() > 1 {
+        if let Ok(source_metadata) = crate::fs::FileMetadata::new(source_path)
+            && source_metadata.number_of_links() > 1
+        {
             if let Ok(hash) = hash_file(source_path, &mut buf, check_cancel) {
                 if let Some(lib_path) = find_content_library_path(content_library_dir, hash, source_path) {
-                    if let Ok(lib_metadata) = crate::fs::FileMetadata::new(&lib_path) && source_metadata.is_same(&lib_metadata) {
+                    if let Ok(lib_metadata) = crate::fs::FileMetadata::new(&lib_path)
+                        && source_metadata.is_same(&lib_metadata)
+                    {
                         if crate::fs::fastcopy(&lib_path, &dest, false, true).is_ok() {
                             files_done += 1;
                             progress(files_done, total_files);
@@ -204,31 +215,45 @@ pub async fn duplicate_instance(
     backend: Arc<BackendState>,
     id: InstanceID,
     name: &str,
+    version: Option<Ustr>,
     modal_action: ModalAction,
 ) {
     if !crate::fs::is_single_component_path_str(name) {
-        modal_action.set_finished_with_error(format!("Unable to duplicate instance, name must not be a path: {name}").into());
+        modal_action
+            .set_finished_with_error(format!("Unable to duplicate instance, name must not be a path: {name}").into());
         return;
     }
-    if !sanitize_filename::is_sanitized_with_options(name, sanitize_filename::OptionsForCheck { windows: true, ..Default::default() }) {
+    if !sanitize_filename::is_sanitized_with_options(
+        name,
+        sanitize_filename::OptionsForCheck {
+            windows: true,
+            ..Default::default()
+        },
+    ) {
         modal_action.set_finished_with_error(format!("Unable to duplicate instance, name is invalid: {name}").into());
         return;
     }
-    if backend.instance_state.read().instances.iter().any(|i| i.name == name) {
-        modal_action.set_finished_with_error("Unable to duplicate instance, name is already used".to_string().into());
-        return;
-    }
-
-    let source = {
-        let state = backend.instance_state.read();
-        let Some(instance) = state.instances.get(id) else {
+    let (source, source_version, is_server) = {
+        let mut state = backend.instance_state.write();
+        let Some(instance) = state.instances.get_mut(id) else {
             modal_action.set_finished_with_error("Unable to duplicate instance, unknown id".to_string().into());
             return;
         };
-        instance.root_path.clone()
+        (instance.root_path.clone(), instance.configuration.get().minecraft_version, instance.configuration.get().server.is_some())
     };
 
-    let dest = backend.directories.instances_dir.join(name);
+    if backend.instance_state.read().is_name_taken(name, None, is_server) {
+        let kind = if is_server { "server" } else { "instance" };
+        modal_action.set_finished_with_error(format!("Unable to duplicate {kind}, name is already used").into());
+        return;
+    }
+
+    let parent_dir = if is_server {
+        &backend.directories.servers_dir
+    } else {
+        &backend.directories.instances_dir
+    };
+    let dest = parent_dir.join(name);
 
     if let Err(err) = fs::create_dir(&dest) {
         modal_action.set_finished_with_error(format!("Unable to create instance directory: {err}").into());
@@ -237,21 +262,37 @@ pub async fn duplicate_instance(
 
     let tracker = modal_action.push_tracker("Copying instance files...".into());
 
-    let result = duplicate_with_content_library(&source, &dest, &backend.directories.content_library_dir, &|current, total| {
-        tracker.set_count(current as usize);
-        tracker.set_total(total as usize);
-    }, &|| {
-        if modal_action.has_requested_cancel() {
-            tracker.set_title("Cancelling...".into());
-            Err(Error::new(ErrorKind::Interrupted, "Operation cancelled"))
-        } else {
-            Ok(())
-        }
-    });
+    let result = duplicate_with_content_library(
+        &source,
+        &dest,
+        &backend.directories.content_library_dir,
+        &|current, total| {
+            tracker.set_count(current as usize);
+            tracker.set_total(total as usize);
+        },
+        &|| {
+            if modal_action.has_requested_cancel() {
+                tracker.set_title("Cancelling...".into());
+                Err(Error::new(ErrorKind::Interrupted, "Operation cancelled"))
+            } else {
+                Ok(())
+            }
+        },
+    );
 
     match result {
         Ok(()) => {
             tracker.set_finished(ProgressTrackerFinishType::Normal);
+
+            if let Some(version) = version.filter(|version| *version != source_version) {
+                match backend.wait_for_new_instance(&dest).await {
+                    Some(new_id) => backend.move_instance_to_version(new_id, version, &modal_action).await,
+                    None => modal_action.set_finished_with_error(
+                        format!("The instance was duplicated, but the copy couldn't be loaded to move it to {version}")
+                            .into(),
+                    ),
+                }
+            }
         },
         Err(error) => {
             let _ = fs::remove_dir_all(&dest);

@@ -6,9 +6,14 @@ flamegraph.svg
 heaptrack*
 install_arch.sh
 .DS_Store
+rustup-init.exe
+config.toml
+build_windows.ps1
+minisign.pub
 .idea/
 test/
 AGENTS.md
 /otherfork/
 /log.txt
 /.kilo/
+!vendor/**/config.toml

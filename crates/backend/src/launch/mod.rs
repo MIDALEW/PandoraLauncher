@@ -1,9 +1,21 @@
 use std::{
-    borrow::Cow, cmp::Ordering, collections::{BTreeSet, HashMap, HashSet}, ffi::{OsStr, OsString}, fs::File, io::Write, path::{Path, PathBuf}, process::Stdio, sync::{Arc, OnceLock, atomic::AtomicBool}
+    borrow::Cow,
+    cmp::Ordering,
+    collections::{BTreeSet, HashMap, HashSet},
+    ffi::{OsStr, OsString},
+    fs::File,
+    io::Write,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Arc, OnceLock, atomic::AtomicBool},
 };
 
 use bridge::{
-    handle::FrontendHandle, message::{MessageToFrontend, QuickPlayLaunch}, modal_action::{ModalAction, ProgressTracker, ProgressTrackerFinishType}, safe_path::SafePath
+    handle::FrontendHandle,
+    java_runtime::JavaRuntimeEntry,
+    message::{MessageToFrontend, QuickPlayLaunch},
+    modal_action::{ModalAction, ProgressTracker, ProgressTrackerFinishType},
+    safe_path::SafePath,
 };
 #[cfg(windows)]
 use command::PandoraArg;
@@ -14,18 +26,37 @@ use rc_zip_sync::{ArchiveHandle, ReadZip, rc_zip::EntryKind};
 use regex::Regex;
 use rustc_hash::FxHashMap;
 use schema::{
-    assets_index::AssetsIndex, fabric_launch::FabricLaunch, forge::{ForgeInstallProfile, ForgeInstallProfileLegacy, ForgeSide}, instance::{AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceConfiguration, InstanceWrapperCommandConfiguration}, java_runtime_component::{JavaRuntimeComponentFile, JavaRuntimeComponentManifest}, loader::Loader, maven::MavenCoordinate, version::{
-        GameLibrary, GameLibraryArtifact, GameLibraryDownloads, GameLibraryExtractOptions, GameLogging, LaunchArgument, LaunchArgumentValue, MinecraftVersion, OsArch, OsName, PartialMinecraftVersion, Rule, RuleAction
-    }, version_manifest::MinecraftVersionManifest
+    assets_index::AssetsIndex,
+    fabric_launch::FabricLaunch,
+    forge::{ForgeInstallProfile, ForgeInstallProfileLegacy, ForgeSide},
+    instance::{
+        AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceConfiguration, InstanceWrapperCommandConfiguration,
+    },
+    java_runtime_component::{JavaRuntimeComponentFile, JavaRuntimeComponentManifest},
+    loader::Loader,
+    maven::MavenCoordinate,
+    version::{
+        GameLibrary, GameLibraryArtifact, GameLibraryDownloads, GameLibraryExtractOptions, GameLogging, LaunchArgument,
+        LaunchArgumentValue, MinecraftVersion, OsArch, OsName, PartialMinecraftVersion, Rule, RuleAction,
+    },
+    version_manifest::MinecraftVersionManifest,
 };
 use serde::Deserialize;
 use sha1::{Digest, Sha1};
 use ustr::Ustr;
 
 use crate::{
-    account::MinecraftLoginInfo, directories::LauncherDirectories, launch_wrapper, metadata::{items::{AssetsIndexMetadataItem, FabricLaunchMetadataItem, FabricLoaderManifestMetadataItem, ForgeInstallerMavenMetadataItem, MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem, MojangJavaRuntimeComponentMetadataItem, MojangJavaRuntimesMetadataItem, NeoforgeInstallerMavenMetadataItem}, manager::{
-        MetaLoadError, MetadataManager,
-    }}
+    account::MinecraftLoginInfo,
+    directories::LauncherDirectories,
+    launch_wrapper,
+    metadata::{
+        items::{
+            AssetsIndexMetadataItem, FabricLaunchMetadataItem, FabricLoaderManifestMetadataItem,
+            ForgeInstallerMavenMetadataItem, MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem,
+            MojangJavaRuntimeComponentMetadataItem, MojangJavaRuntimesMetadataItem, NeoforgeInstallerMavenMetadataItem,
+        },
+        manager::{MetaLoadError, MetadataManager},
+    },
 };
 
 mod defaults;
@@ -65,7 +96,7 @@ pub enum LaunchError {
     #[error("Can't find {loader:?} version for Minecraft {minecraft}")]
     CantFindLoader {
         loader: Loader,
-        minecraft: &'static str
+        minecraft: &'static str,
     },
     #[error("Invalid instance name: {0}")]
     InvalidInstanceName(&'static str),
@@ -159,10 +190,18 @@ impl Launcher {
             modal_action,
             launch_tracker,
         );
-        let load_assets_future =
-            self.load_assets(&self.meta, http_client, &dot_minecraft_path, &version_info, modal_action, launch_tracker);
+        let file_check = FileCheck::for_instance(&instance_info);
+        let load_assets_future = self.load_assets(
+            &self.meta,
+            http_client,
+            &dot_minecraft_path,
+            &version_info,
+            file_check,
+            modal_action,
+            launch_tracker,
+        );
         let load_libraries_future =
-            self.load_libraries(http_client, &artifacts, modal_action, launch_tracker);
+            self.load_libraries(http_client, &artifacts, file_check, modal_action, launch_tracker);
         let load_log_configuration = self.load_log_configuration(http_client, version_info.logging.as_ref());
 
         log::debug!("Loading java, assets, libraries and log configuration");
@@ -269,7 +308,7 @@ impl Launcher {
         instance_info: &InstanceConfiguration,
     ) -> Result<(Arc<MinecraftVersion>, AddVanillaJar), LaunchError> {
         match instance_info.loader {
-            Loader::Vanilla => {
+            Loader::Vanilla | Loader::Paper => {
                 launch_tracker.add_total(1);
 
                 let versions = self.meta.fetch(MinecraftVersionManifestMetadataItem).await?;
@@ -294,7 +333,8 @@ impl Launcher {
                         let loader_version = if let Some(preferred_version) = instance_info.preferred_loader_version {
                             Ok(preferred_version)
                         } else {
-                            let manifest = self.meta.fetch(FabricLoaderManifestMetadataItem).map_err(LaunchError::from).await?;
+                            let manifest =
+                                self.meta.fetch(FabricLoaderManifestMetadataItem).map_err(LaunchError::from).await?;
 
                             let mut latest_loader_version = manifest.0.iter().find(|v| v.stable);
                             if latest_loader_version.is_none() {
@@ -303,16 +343,21 @@ impl Launcher {
                             if let Some(latest_loader_version) = latest_loader_version {
                                 Ok(latest_loader_version.version)
                             } else {
-                                Err(LaunchError::CantFindLoader { loader: Loader::Fabric, minecraft: instance_info.minecraft_version.as_str() })
+                                Err(LaunchError::CantFindLoader {
+                                    loader: Loader::Fabric,
+                                    minecraft: instance_info.minecraft_version.as_str(),
+                                })
                             }
                         }?;
 
                         launch_tracker.add_count(1);
 
-                        let value = meta.fetch(FabricLaunchMetadataItem {
-                            minecraft_version,
-                            loader_version,
-                        }).await?;
+                        let value = meta
+                            .fetch(FabricLaunchMetadataItem {
+                                minecraft_version,
+                                loader_version,
+                            })
+                            .await?;
 
                         launch_tracker.add_count(1);
 
@@ -326,7 +371,8 @@ impl Launcher {
                     let minecraft_version = instance_info.minecraft_version;
 
                     async move {
-                        let versions = meta.fetch(MinecraftVersionManifestMetadataItem).await.map_err(LaunchError::from)?;
+                        let versions =
+                            meta.fetch(MinecraftVersionManifestMetadataItem).await.map_err(LaunchError::from)?;
 
                         launch_tracker.add_count(1);
 
@@ -418,24 +464,30 @@ impl Launcher {
                 // Download Minecraft manifest and neoforge installer maven
                 let (minecraft_versions, manifest) = futures::future::try_join(
                     self.meta.fetch(MinecraftVersionManifestMetadataItem),
-                    self.meta.fetch(ForgeInstallerMavenMetadataItem)
-                ).await?;
+                    self.meta.fetch(ForgeInstallerMavenMetadataItem),
+                )
+                .await?;
 
                 let Some(loader_version) = instance_info.determine_forge_loader_version(&manifest) else {
                     return Err(LaunchError::CantFindLoader {
                         loader: Loader::Forge,
-                        minecraft: instance_info.minecraft_version.as_str()
+                        minecraft: instance_info.minecraft_version.as_str(),
                     });
                 };
 
-                self.create_forgelike_launch_version(http_client, modal_action, launch_tracker, instance_info,
+                self.create_forgelike_launch_version(
+                    http_client,
+                    modal_action,
+                    launch_tracker,
+                    instance_info,
                     minecraft_versions,
                     loader_version,
                     "https://maven.minecraftforge.net/net/minecraftforge/forge/{0}/forge-{0}-installer.jar.sha1",
                     "net/minecraftforge/forge/{0}/forge-{0}-installer.jar",
                     "https://maven.minecraftforge.net/net/minecraftforge/forge/{0}/forge-{0}-installer.jar",
                     true,
-                ).await
+                )
+                .await
             },
             Loader::NeoForge => {
                 launch_tracker.add_total(7);
@@ -443,24 +495,30 @@ impl Launcher {
                 // Download Minecraft manifest and neoforge installer maven
                 let (minecraft_versions, manifest) = futures::future::try_join(
                     self.meta.fetch(MinecraftVersionManifestMetadataItem),
-                    self.meta.fetch(NeoforgeInstallerMavenMetadataItem)
-                ).await?;
+                    self.meta.fetch(NeoforgeInstallerMavenMetadataItem),
+                )
+                .await?;
 
                 let Some(loader_version) = instance_info.determine_neoforge_loader_version(&manifest) else {
                     return Err(LaunchError::CantFindLoader {
                         loader: Loader::NeoForge,
-                        minecraft: instance_info.minecraft_version.as_str()
+                        minecraft: instance_info.minecraft_version.as_str(),
                     });
                 };
 
-                self.create_forgelike_launch_version(http_client, modal_action, launch_tracker, instance_info,
+                self.create_forgelike_launch_version(
+                    http_client,
+                    modal_action,
+                    launch_tracker,
+                    instance_info,
                     minecraft_versions,
                     loader_version,
                     "https://maven.neoforged.net/releases/net/neoforged/neoforge/{0}/neoforge-{0}-installer.jar.sha1",
                     "net/neoforged/neoforge/{0}/neoforge-{0}-installer.jar",
                     "https://maven.neoforged.net/releases/net/neoforged/neoforge/{0}/neoforge-{0}-installer.jar",
                     false,
-                ).await
+                )
+                .await
             },
         }
     }
@@ -480,7 +538,8 @@ impl Launcher {
     ) -> Result<(Arc<MinecraftVersion>, AddVanillaJar), LaunchError> {
         launch_tracker.add_count(1);
 
-        let Some(version_link) = minecraft_versions.versions.iter().find(|v| v.id == instance_info.minecraft_version) else {
+        let Some(version_link) = minecraft_versions.versions.iter().find(|v| v.id == instance_info.minecraft_version)
+        else {
             return Err(LaunchError::CantFindVersion(instance_info.minecraft_version.as_str()));
         };
 
@@ -488,8 +547,9 @@ impl Launcher {
         let installer_hash_url = installer_hash_url.replace("{0}", &loader_version);
         let (base_version, installer_sha1) = futures::future::join(
             self.meta.fetch(MinecraftVersionMetadataItem(version_link)),
-            Self::download_sha1(http_client, &installer_hash_url)
-        ).await;
+            Self::download_sha1(http_client, &installer_hash_url),
+        )
+        .await;
         let base_version = base_version?;
 
         launch_tracker.add_count(1);
@@ -518,12 +578,19 @@ impl Launcher {
             modal_action,
             launch_tracker,
         );
-        let load_installer_library_future = self.load_libraries(http_client, artifacts, modal_action, launch_tracker);
+        let load_installer_library_future = self.load_libraries(
+            http_client,
+            artifacts,
+            FileCheck::for_instance(instance_info),
+            modal_action,
+            launch_tracker,
+        );
 
         let (artifact_load_result, java_load_result) = futures::future::try_join(
             load_installer_library_future.map_err(LaunchError::from),
             mojang_java_binary_future.map_err(LaunchError::from),
-        ).await?;
+        )
+        .await?;
         let installer_path = &artifact_load_result[0].1;
         let minecraft_jar_path = &artifact_load_result[1].1;
 
@@ -543,15 +610,36 @@ impl Launcher {
         if install_profile.is_err() {
             if let Ok(install_profile_legacy) = serde_json::from_slice(&install_profile_bytes) {
                 launch_tracker.add_count(1);
-                let ret = self.create_forgelike_install_version_legacy(install_profile_legacy, installer_zip,
-                    base_version, http_client, modal_action, launch_tracker, instance_info, check_mirrors).await;
+                let ret = self
+                    .create_forgelike_install_version_legacy(
+                        install_profile_legacy,
+                        installer_zip,
+                        base_version,
+                        http_client,
+                        modal_action,
+                        launch_tracker,
+                        instance_info,
+                        check_mirrors,
+                    )
+                    .await;
                 return ret;
             }
         }
 
-        self.create_forgelike_install_version_modern(install_profile?, installer_zip,
-            installer_path, minecraft_jar_path, &java_load_result, base_version, http_client,
-            modal_action, launch_tracker, instance_info, check_mirrors).await
+        self.create_forgelike_install_version_modern(
+            install_profile?,
+            installer_zip,
+            installer_path,
+            minecraft_jar_path,
+            &java_load_result,
+            base_version,
+            http_client,
+            modal_action,
+            launch_tracker,
+            instance_info,
+            check_mirrors,
+        )
+        .await
     }
 
     async fn create_forgelike_install_version_modern(
@@ -616,43 +704,57 @@ impl Launcher {
         launch_tracker.add_count(1);
 
         // Download libraries
-        let libraries = install_profile.libraries.iter().filter_map(|library| {
-            let mut artifact = library.downloads.artifact.clone()?;
-            if let Some(builtin) = installer_zip.by_name(format!("maven/{}", artifact.path)) {
-                if !path_is_normal(artifact.path.as_str()) {
-                    log::warn!("Refusing to install artifact with illegal path: {}", artifact.path);
+        let libraries = install_profile
+            .libraries
+            .iter()
+            .filter_map(|library| {
+                let mut artifact = library.downloads.artifact.clone()?;
+                if let Some(builtin) = installer_zip.by_name(format!("maven/{}", artifact.path)) {
+                    if !path_is_normal(artifact.path.as_str()) {
+                        log::warn!("Refusing to install artifact with illegal path: {}", artifact.path);
+                        return None;
+                    }
+
+                    let path = self.directories.libraries_dir.join(artifact.path);
+
+                    if let Some(sha1) = &artifact.sha1 {
+                        let mut expected_hash = [0u8; 20];
+                        if hex::decode_to_slice(sha1.as_str(), &mut expected_hash).is_ok() {
+                            if crate::fs::check_sha1_hash(&path, expected_hash).unwrap_or(false) {
+                                return None;
+                            }
+                        };
+                    }
+
+                    if let Ok(bytes) = builtin.bytes() {
+                        _ = crate::fs::write_safe(&path, &bytes);
+                    } else {
+                        log::warn!("Unable to copy {} from zip", artifact.path);
+                    }
+                }
+                if artifact.url.is_empty() {
                     return None;
                 }
-
-                let path = self.directories.libraries_dir.join(artifact.path);
-
-                if let Some(sha1) = &artifact.sha1 {
-                    let mut expected_hash = [0u8; 20];
-                    if hex::decode_to_slice(sha1.as_str(), &mut expected_hash).is_ok() {
-                        if crate::fs::check_sha1_hash(&path, expected_hash).unwrap_or(false) {
-                            return None;
-                        }
-                    };
+                if let Some(mirror) = &mirror {
+                    if artifact.url.starts_with("http")
+                        && !artifact.url.starts_with("https://libraries.minecraft.net/")
+                        && artifact.url.ends_with(artifact.path.as_str())
+                    {
+                        artifact.url = format!("{}{}", mirror, artifact.path).into();
+                    }
                 }
+                Some(artifact)
+            })
+            .collect::<Vec<_>>();
 
-                if let Ok(bytes) = builtin.bytes() {
-                    _ = crate::fs::write_safe(&path, &bytes);
-                } else {
-                    log::warn!("Unable to copy {} from zip", artifact.path);
-                }
-            }
-            if artifact.url.is_empty() {
-                return None;
-            }
-            if let Some(mirror) = &mirror {
-                if artifact.url.starts_with("http") && !artifact.url.starts_with("https://libraries.minecraft.net/") && artifact.url.ends_with(artifact.path.as_str()) {
-                    artifact.url = format!("{}{}", mirror, artifact.path).into();
-                }
-            }
-            Some(artifact)
-        }).collect::<Vec<_>>();
-
-        self.load_libraries(http_client, &libraries, modal_action, launch_tracker).await?;
+        self.load_libraries(
+            http_client,
+            &libraries,
+            FileCheck::for_instance(instance_info),
+            modal_action,
+            launch_tracker,
+        )
+        .await?;
 
         let forge_temp = self.directories.temp_dir.join("forge_installer");
 
@@ -665,7 +767,7 @@ impl Launcher {
             }
 
             if value.starts_with('[') && value.ends_with(']') {
-                let artifact = MavenCoordinate::create(&value[1..value.len()-1]);
+                let artifact = MavenCoordinate::create(&value[1..value.len() - 1]);
                 let artifact_path = artifact.artifact_path();
                 if let Some(target) = SafePath::new(&artifact_path) {
                     let target = target.to_path(&self.directories.libraries_dir);
@@ -674,7 +776,7 @@ impl Launcher {
                     log::error!("Artifact generated invalid path: {}", artifact_path);
                 }
             } else if value.starts_with('\'') && value.ends_with('\'') {
-                data.insert(key, OsString::from(&value[1..value.len()-1]));
+                data.insert(key, OsString::from(&value[1..value.len() - 1]));
             } else {
                 let mut file_name = &*value;
                 if file_name.starts_with('/') {
@@ -766,16 +868,25 @@ impl Launcher {
             command.stderr(Stdio::inherit());
 
             command.arg("-cp");
-            command.arg(std::env::join_paths(processor.classpath.iter().map(|f| {
-                let artifact = MavenCoordinate::create(&**f);
-                self.directories.libraries_dir.join(artifact.artifact_path()).into_os_string()
-            }).chain(std::iter::once(jar_path.into_os_string()))).unwrap());
+            command.arg(
+                std::env::join_paths(
+                    processor
+                        .classpath
+                        .iter()
+                        .map(|f| {
+                            let artifact = MavenCoordinate::create(&**f);
+                            self.directories.libraries_dir.join(artifact.artifact_path()).into_os_string()
+                        })
+                        .chain(std::iter::once(jar_path.into_os_string())),
+                )
+                .unwrap(),
+            );
 
             command.arg(main_class);
 
             for arg in processor.args.iter() {
                 let expanded = if arg.starts_with('[') && arg.ends_with(']') {
-                    let artifact = MavenCoordinate::create(&arg[1..arg.len()-1]);
+                    let artifact = MavenCoordinate::create(&arg[1..arg.len() - 1]);
                     let artifact_path = artifact.artifact_path();
                     if let Some(target) = SafePath::new(&artifact_path) {
                         let target = target.to_path(&self.directories.libraries_dir);
@@ -832,7 +943,9 @@ impl Launcher {
 
         // Extract forge jar
         let Some(file) = installer_zip.by_name(&install_profile.install.file_path) else {
-            return Err(LaunchError::MissingFileInZipError(Cow::Owned(install_profile.install.file_path.to_string())));
+            return Err(LaunchError::MissingFileInZipError(Cow::Owned(
+                install_profile.install.file_path.to_string(),
+            )));
         };
         let forge_path = MavenCoordinate::create(&install_profile.install.path).artifact_path();
         if !path_is_normal(forge_path.as_str()) {
@@ -855,26 +968,37 @@ impl Launcher {
 
         // Download libraries with mirror
         if let Some(libraries) = &version.libraries {
-            let libraries = libraries.iter().filter_map(|library| {
-                let mut artifact = library.downloads.artifact.clone()?;
-                if let Some(mirror) = &mirror {
-                    if artifact.url.starts_with("http") && !artifact.url.starts_with("https://libraries.minecraft.net/") && artifact.url.ends_with(artifact.path.as_str()) {
-                        artifact.url = format!("{}{}", mirror, artifact.path).into();
+            let libraries = libraries
+                .iter()
+                .filter_map(|library| {
+                    let mut artifact = library.downloads.artifact.clone()?;
+                    if let Some(mirror) = &mirror {
+                        if artifact.url.starts_with("http")
+                            && !artifact.url.starts_with("https://libraries.minecraft.net/")
+                            && artifact.url.ends_with(artifact.path.as_str())
+                        {
+                            artifact.url = format!("{}{}", mirror, artifact.path).into();
+                        }
                     }
-                }
-                Some(artifact)
-            }).collect::<Vec<_>>();
+                    Some(artifact)
+                })
+                .collect::<Vec<_>>();
 
-            self.load_libraries(http_client, &libraries, modal_action, launch_tracker).await?;
+            self.load_libraries(
+                http_client,
+                &libraries,
+                FileCheck::for_instance(instance_info),
+                modal_action,
+                launch_tracker,
+            )
+            .await?;
         }
 
         Ok((Arc::new(version.apply_to(&base_version)), AddVanillaJar::Yes))
     }
 
     async fn download_sha1(http_client: &reqwest::Client, url: &str) -> Option<Ustr> {
-        let response = http_client
-            .get(url)
-            .send().await.ok()?;
+        let response = http_client.get(url).send().await.ok()?;
 
         let bytes = response.bytes().await.ok()?;
 
@@ -886,9 +1010,7 @@ impl Launcher {
     }
 
     async fn download_random_mirror(http_client: &reqwest::Client, url: &str) -> Option<Arc<str>> {
-        let response = http_client
-            .get(url)
-            .send().await.ok()?;
+        let response = http_client.get(url).send().await.ok()?;
 
         let bytes = response.bytes().await.ok()?;
 
@@ -904,6 +1026,125 @@ impl Launcher {
         Some(mirror.url.clone())
     }
 
+    /// Lists the Java runtimes Mojang publishes for this platform, for the runtime override
+    /// picker. Marks the ones already unpacked on disk so the picker can show what picking
+    /// a runtime will cost.
+    pub async fn list_java_runtimes(&self, meta: &MetadataManager) -> Vec<JavaRuntimeEntry> {
+        let runtimes = match meta.fetch(MojangJavaRuntimesMetadataItem).await {
+            Ok(runtimes) => runtimes,
+            Err(err) => {
+                log::error!("Unable to list the available Java runtimes: {err:?}");
+                return Vec::new();
+            },
+        };
+
+        // An arm64 mac can run the x86 runtimes through Rosetta, which is how the launch
+        // path treats a runtime that isn't published for it. They belong in the list too,
+        // otherwise the picker would only offer what the launch path would refuse
+        let platforms = mojang_runtime_platform_candidates();
+
+        let mut entries: Vec<JavaRuntimeEntry> = Vec::new();
+        for platform in &platforms {
+            let Some(runtime_platform) = runtimes.platforms.get(platform) else {
+                continue;
+            };
+
+            for (component, versions) in &runtime_platform.components {
+                // A component already offered by an earlier platform keeps its own listing,
+                // since that's the one that would be used at launch
+                if entries.iter().any(|entry| &*entry.component == &**component) {
+                    continue;
+                }
+
+                let Some(version) = versions.first() else { continue };
+
+                entries.push(JavaRuntimeEntry {
+                    component: component.to_string().into(),
+                    version: version.version.name.to_string().into(),
+                    downloaded: self.runtime_is_downloaded(component, platform),
+                });
+            }
+        }
+
+        // Newest Java first, so the runtimes worth reaching for aren't below the fold
+        entries.sort_by(|a, b| {
+            java_major_version(&b.version)
+                .cmp(&java_major_version(&a.version))
+                .then_with(|| a.component.cmp(&b.component))
+        });
+        entries
+    }
+
+    /// Whether a runtime has already been unpacked for this platform. An unpacked runtime
+    /// is a directory holding the manifest that was fetched for it, which is what
+    /// distinguishes a finished download from an empty directory.
+    fn runtime_is_downloaded(&self, component: &Ustr, platform: &Ustr) -> bool {
+        self.directories
+            .runtime_base_dir
+            .join(component)
+            .join(platform)
+            .join("manifest.json")
+            .exists()
+    }
+
+    /// Resolves the Java runtime for a server, downloading Mojang's managed runtime if needed and
+    /// falling back to a matching Java installation on the PC if the managed runtime cannot be
+    /// obtained.
+    pub(crate) async fn load_java_binary_for_server(
+        &self,
+        meta: &MetadataManager,
+        http_client: &reqwest::Client,
+        configuration: &InstanceConfiguration,
+        default_component: Ustr,
+        default_major: u32,
+        modal_action: Option<&ModalAction>,
+    ) -> Result<PathBuf, String> {
+        let fallback_action;
+        let action = match modal_action {
+            Some(action) => action,
+            None => {
+                fallback_action = ModalAction::default();
+                &fallback_action
+            },
+        };
+        let tracker = action.push_tracker("Preparing Java".into());
+        tracker.set_total(1);
+
+        let result = self
+            .load_mojang_java_binary_for_requirement(
+                meta,
+                http_client,
+                configuration,
+                default_component,
+                default_major,
+                action,
+                &tracker,
+            )
+            .await;
+
+        match result {
+            Ok(binary) => {
+                tracker.set_finished(ProgressTrackerFinishType::Normal);
+                Ok(binary)
+            },
+            Err(err) => {
+                log::warn!(
+                    "Unable to resolve managed Java {default_major} ({default_component}) for server ({err:?}); checking system Java installations"
+                );
+                if let Some(binary) = self.find_system_java_binary(default_major) {
+                    tracker.set_finished(ProgressTrackerFinishType::Normal);
+                    return Ok(binary);
+                }
+                tracker.set_finished(ProgressTrackerFinishType::Error);
+                Err(format!(
+                    "Java {default_major} is required for this server, but no compatible Java runtime could be \
+                     downloaded or found on this PC ({err}). Install Java {default_major} or select one in Server \
+                     Settings -> Java."
+                ))
+            },
+        }
+    }
+
     async fn load_mojang_java_binary(
         &self,
         meta: &MetadataManager,
@@ -913,8 +1154,42 @@ impl Launcher {
         modal_action: &ModalAction,
         launch_tracker: &ProgressTracker,
     ) -> Result<PathBuf, LoadJavaRuntimeError> {
+        let default_component = version_info
+            .java_version
+            .as_ref()
+            .map(|java_version| java_version.component)
+            .unwrap_or_else(|| "jre-legacy".into());
+        let default_major = version_info
+            .java_version
+            .as_ref()
+            .map(|java_version| java_version.major_version)
+            .unwrap_or(8);
+        self.load_mojang_java_binary_for_requirement(
+            meta,
+            http_client,
+            configuration,
+            default_component,
+            default_major,
+            modal_action,
+            launch_tracker,
+        )
+        .await
+    }
+
+    async fn load_mojang_java_binary_for_requirement(
+        &self,
+        meta: &MetadataManager,
+        http_client: &reqwest::Client,
+        configuration: &InstanceConfiguration,
+        default_component: Ustr,
+        default_major: u32,
+        modal_action: &ModalAction,
+        launch_tracker: &ProgressTracker,
+    ) -> Result<PathBuf, LoadJavaRuntimeError> {
         if let Some(jvm_binary) = &configuration.jvm_binary {
-            if jvm_binary.enabled && let Some(path) = &jvm_binary.path {
+            if jvm_binary.enabled
+                && let Some(path) = &jvm_binary.path
+            {
                 if let Some(binary) = Self::search_for_java_binary(&path) {
                     return Ok(binary);
                 }
@@ -925,12 +1200,7 @@ impl Launcher {
             let paths = std::env::split_paths(&force_external_java);
 
             let mut found_versions = BTreeSet::new();
-
-            let needed_version = if let Some(java_version) = &version_info.java_version {
-                java_version.major_version
-            } else {
-                8
-            };
+            let needed_version = default_major;
 
             for path in paths {
                 let Some(binary) = Self::search_for_java_binary(&path) else {
@@ -948,26 +1218,23 @@ impl Launcher {
                 }
             }
 
-            return Err(LoadJavaRuntimeError::UnableToFindExternalBinary(needed_version, found_versions.into_iter().collect()));
+            return Err(LoadJavaRuntimeError::UnableToFindExternalBinary(
+                needed_version,
+                found_versions.into_iter().collect(),
+            ));
         }
 
-        let mut platform: Ustr = match (std::env::consts::OS, std::env::consts::ARCH) {
-            ("linux", "x86_64") => "linux".into(),
-            ("linux", "x86") => "linux-i386".into(),
-            ("macos", "x86_64") => "mac-os".into(),
-            ("macos", "aarch64") => "mac-os-arm64".into(),
-            ("windows", "aarch64") => "windows-arm64".into(),
-            ("windows", "x86_64") => "windows-x64".into(),
-            ("windows", "x86") => "windows-x86".into(),
-            ("macos", b) => format!("mac-os-{b}").into(),
-            (a, b) => format!("{a}-{b}").into(),
-        };
+        let mut platform = mojang_runtime_platform();
 
-        let jre_component = if let Some(java_version) = &version_info.java_version {
-            java_version.component
-        } else {
-            "jre-legacy".into()
-        };
+        // An instance can be pinned to a runtime other than the one its version asks for,
+        // which is the whole point of the override: the version's choice is only used when
+        // the instance hasn't made one of its own
+        let jre_component = configuration
+            .java_runtime
+            .as_ref()
+            .filter(|java_runtime| java_runtime.enabled)
+            .and_then(|java_runtime| java_runtime.component)
+            .unwrap_or(default_component);
 
         let runtimes = meta.fetch(MojangJavaRuntimesMetadataItem).await?;
 
@@ -995,28 +1262,41 @@ impl Launcher {
         }
 
         let runtime_component_dir = self.directories.runtime_base_dir.join(jre_component).join(platform);
+        let fresh_install = !runtime_component_dir.join("manifest.json").exists();
         let _ = std::fs::create_dir_all(&runtime_component_dir);
         let Ok(runtime_component_dir) = runtime_component_dir.canonicalize() else {
             return Err(LoadJavaRuntimeError::InvalidComponentPath);
         };
 
-        let fresh_install = !runtime_component_dir.exists();
+        let runtime = meta
+            .fetch(MojangJavaRuntimeComponentMetadataItem {
+                url: runtime_component.manifest.url,
+                cache: runtime_component_dir.join("manifest.json").into(),
+                hash: runtime_component.manifest.sha1,
+            })
+            .await?;
 
-        let runtime = meta.fetch(MojangJavaRuntimeComponentMetadataItem {
-            url: runtime_component.manifest.url,
-            cache: runtime_component_dir.join("manifest.json").into(),
-            hash: runtime_component.manifest.sha1,
-        }).await?;
-
+        let file_check = FileCheck::for_instance(configuration);
         let initial_title = if fresh_install {
             "Downloading Java Runtime"
         } else {
-            "Verifying integrity of Java Runtime"
+            match file_check {
+                FileCheck::Hash => "Verifying integrity of Java Runtime",
+                FileCheck::Size => "Checking Java Runtime",
+            }
         };
 
         let java_runtime_tracker = modal_action.push_tracker(initial_title.into());
 
-        let result = do_java_runtime_load(http_client, runtime_component_dir, fresh_install, runtime, &java_runtime_tracker).await;
+        let result = do_java_runtime_load(
+            http_client,
+            runtime_component_dir,
+            fresh_install,
+            runtime,
+            file_check,
+            &java_runtime_tracker,
+        )
+        .await;
 
         java_runtime_tracker.set_finished(ProgressTrackerFinishType::from_err(result.is_err()));
 
@@ -1031,18 +1311,24 @@ impl Launcher {
         http_client: &reqwest::Client,
         game_dir: &Arc<Path>,
         version_info: &MinecraftVersion,
+        file_check: FileCheck,
         modal_action: &ModalAction,
         launch_tracker: &ProgressTracker,
     ) -> Result<String, LoadAssetObjectsError> {
         let asset_index = format!("{}", version_info.assets);
 
-        let assets_index = meta.fetch(AssetsIndexMetadataItem {
-            url: version_info.asset_index.url,
-            cache: self.directories.assets_index_dir.join(format!("{}.json", &asset_index)).into(),
-            hash: version_info.asset_index.sha1,
-        }).await?;
+        let assets_index = meta
+            .fetch(AssetsIndexMetadataItem {
+                url: version_info.asset_index.url,
+                cache: self.directories.assets_index_dir.join(format!("{}.json", &asset_index)).into(),
+                hash: version_info.asset_index.sha1,
+            })
+            .await?;
 
-        let initial_title = Arc::from("Verifying integrity of game assets");
+        let initial_title = Arc::from(match file_check {
+            FileCheck::Hash => "Verifying integrity of game assets",
+            FileCheck::Size => "Checking game assets",
+        });
         let assets_tracker = modal_action.push_tracker(initial_title);
 
         let assets_dir = if assets_index.map_to_resources == Some(true) {
@@ -1053,7 +1339,7 @@ impl Launcher {
             self.directories.assets_objects_dir.clone()
         };
 
-        let result = do_asset_objects_load(http_client, assets_index, assets_dir, &assets_tracker).await;
+        let result = do_asset_objects_load(http_client, assets_index, assets_dir, file_check, &assets_tracker).await;
 
         assets_tracker.set_finished(ProgressTrackerFinishType::from_err(result.is_err()));
 
@@ -1068,14 +1354,24 @@ impl Launcher {
         &self,
         http_client: &reqwest::Client,
         artifacts: &[GameLibraryArtifact],
+        file_check: FileCheck,
         modal_action: &ModalAction,
         launch_tracker: &ProgressTracker,
     ) -> Result<Vec<(Ustr, PathBuf)>, LoadLibrariesError> {
-        let initial_title = Arc::from("Verifying integrity of game libraries");
+        let initial_title = Arc::from(match file_check {
+            FileCheck::Hash => "Verifying integrity of game libraries",
+            FileCheck::Size => "Checking game libraries",
+        });
         let libraries_tracker = modal_action.push_tracker(initial_title);
 
-        let result =
-            do_libraries_load(http_client, artifacts, self.directories.libraries_dir.clone(), &libraries_tracker).await;
+        let result = do_libraries_load(
+            http_client,
+            artifacts,
+            self.directories.libraries_dir.clone(),
+            file_check,
+            &libraries_tracker,
+        )
+        .await;
 
         libraries_tracker.set_finished(ProgressTrackerFinishType::from_err(result.is_err()));
 
@@ -1112,9 +1408,9 @@ impl Launcher {
 
         let valid_hash_on_disk = {
             let path = path.clone();
-            tokio::task::spawn_blocking(move || {
-                crate::fs::check_sha1_hash(&path, expected_hash).unwrap_or(false)
-            }).await.unwrap()
+            tokio::task::spawn_blocking(move || crate::fs::check_sha1_hash(&path, expected_hash).unwrap_or(false))
+                .await
+                .unwrap()
         };
 
         if valid_hash_on_disk {
@@ -1145,7 +1441,9 @@ impl Launcher {
                 let actual_hash = hasher.finalize();
 
                 expected_hash == *actual_hash
-            }).await.unwrap()
+            })
+            .await
+            .unwrap()
         };
 
         if !correct_hash {
@@ -1161,7 +1459,12 @@ impl Launcher {
         Some(expand_logging_argument(client.argument.as_str(), &path))
     }
 
-    fn can_skip_forge_processor(&self, jar: &MavenCoordinate<'_>, processor: &schema::forge::ForgeInstallProcessor, data: &FxHashMap<String, OsString>) -> bool {
+    fn can_skip_forge_processor(
+        &self,
+        jar: &MavenCoordinate<'_>,
+        processor: &schema::forge::ForgeInstallProcessor,
+        data: &FxHashMap<String, OsString>,
+    ) -> bool {
         if let Some(outputs) = &processor.outputs {
             if outputs.is_empty() {
                 return false;
@@ -1197,38 +1500,36 @@ impl Launcher {
             }
 
             match jar.artifact_id {
-                "installertools" => {
-                    match argmap.get("--task") {
-                        Some(&"PROCESS_MINECRAFT_JAR") => {
-                            if argmap.get("--output") == Some(&"{PATCHED}") {
-                                if let Some(path) = data.get("PATCHED") {
-                                    return Path::new(path).exists();
-                                }
+                "installertools" => match argmap.get("--task") {
+                    Some(&"PROCESS_MINECRAFT_JAR") => {
+                        if argmap.get("--output") == Some(&"{PATCHED}") {
+                            if let Some(path) = data.get("PATCHED") {
+                                return Path::new(path).exists();
                             }
-                        },
-                        Some(&"MCP_DATA") => {
-                            if argmap.get("--output") == Some(&"{MAPPINGS}") {
-                                if let Some(path) = data.get("MAPPINGS") {
-                                    return Path::new(path).exists();
-                                }
+                        }
+                    },
+                    Some(&"MCP_DATA") => {
+                        if argmap.get("--output") == Some(&"{MAPPINGS}") {
+                            if let Some(path) = data.get("MAPPINGS") {
+                                return Path::new(path).exists();
                             }
-                        },
-                        Some(&"DOWNLOAD_MOJMAPS") => {
-                            if argmap.get("--output") == Some(&"{MOJMAPS}") {
-                                if let Some(path) = data.get("MOJMAPS") {
-                                    return Path::new(path).exists();
-                                }
+                        }
+                    },
+                    Some(&"DOWNLOAD_MOJMAPS") => {
+                        if argmap.get("--output") == Some(&"{MOJMAPS}") {
+                            if let Some(path) = data.get("MOJMAPS") {
+                                return Path::new(path).exists();
                             }
-                        },
-                        Some(&"MERGE_MAPPING") => {
-                            if argmap.get("--output") == Some(&"{MERGED_MAPPINGS}") {
-                                if let Some(path) = data.get("MERGED_MAPPINGS") {
-                                    return Path::new(path).exists();
-                                }
+                        }
+                    },
+                    Some(&"MERGE_MAPPING") => {
+                        if argmap.get("--output") == Some(&"{MERGED_MAPPINGS}") {
+                            if let Some(path) = data.get("MERGED_MAPPINGS") {
+                                return Path::new(path).exists();
                             }
-                        },
-                        _ => {}
-                    }
+                        }
+                    },
+                    _ => {},
                 },
                 "jarsplitter" => {
                     if argmap.get("--input") != Some(&"{MINECRAFT_JAR}") {
@@ -1270,13 +1571,102 @@ impl Launcher {
                         return Path::new(path).exists();
                     }
                 },
-                _ => {}
+                _ => {},
             }
             false
         }
     }
 
-    fn search_for_java_binary(path: &Path) -> Option<PathBuf> {
+    /// Scans common Java installation locations on the host PC (`JAVA_HOME`, `PATH`, and standard
+    /// OS JDK directories) for a runtime matching `needed_major` (preferring an exact match, or
+    /// the lowest installed version >= `needed_major` for modern Java 17+ servers).
+    pub(crate) fn find_system_java_binary(&self, needed_major: u32) -> Option<PathBuf> {
+        let mut candidate_roots: Vec<PathBuf> = Vec::new();
+        if let Some(java_home) = std::env::var_os("JAVA_HOME") {
+            candidate_roots.push(PathBuf::from(java_home));
+        }
+        if let Some(path_env) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_env) {
+                candidate_roots.push(dir);
+            }
+        }
+        let scan_subdirs = |parent: PathBuf, out: &mut Vec<PathBuf>| {
+            if let Ok(entries) = std::fs::read_dir(parent) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        out.push(path);
+                    }
+                }
+            }
+        };
+        #[cfg(target_os = "linux")]
+        {
+            scan_subdirs(PathBuf::from("/usr/lib/jvm"), &mut candidate_roots);
+            scan_subdirs(PathBuf::from("/usr/java"), &mut candidate_roots);
+            if let Some(home) = std::env::var_os("HOME") {
+                let home = PathBuf::from(home);
+                scan_subdirs(home.join(".sdkman/candidates/java"), &mut candidate_roots);
+                scan_subdirs(home.join(".jdks"), &mut candidate_roots);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            for root in [
+                PathBuf::from("/Library/Java/JavaVirtualMachines"),
+                std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join("Library/Java/JavaVirtualMachines"))
+                    .unwrap_or_default(),
+            ] {
+                if let Ok(entries) = std::fs::read_dir(root) {
+                    for entry in entries.flatten() {
+                        candidate_roots.push(entry.path().join("Contents/Home"));
+                    }
+                }
+            }
+            scan_subdirs(PathBuf::from("/opt/homebrew/opt"), &mut candidate_roots);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            for root in [
+                r"C:\Program Files\Java",
+                r"C:\Program Files\Eclipse Adoptium",
+                r"C:\Program Files\AdoptOpenJDK",
+                r"C:\Program Files\Microsoft",
+                r"C:\Program Files\Zulu",
+                r"C:\Program Files\BellSoft",
+                r"C:\Program Files\Amazon Corretto",
+            ] {
+                scan_subdirs(PathBuf::from(root), &mut candidate_roots);
+            }
+        }
+
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut best_newer: Option<(u32, PathBuf)> = None;
+        for root in candidate_roots {
+            let Some(binary) = Self::search_for_java_binary(&root) else {
+                continue;
+            };
+            let canonical = binary.canonicalize().unwrap_or_else(|_| binary.clone());
+            if !seen.insert(canonical) {
+                continue;
+            }
+            let Some(major) = self.get_major_java_version(&binary) else {
+                continue;
+            };
+            if major == needed_major {
+                return Some(binary);
+            }
+            if needed_major >= 17 && major > needed_major {
+                if best_newer.as_ref().is_none_or(|(best_major, _)| major < *best_major) {
+                    best_newer = Some((major, binary));
+                }
+            }
+        }
+        best_newer.map(|(_, binary)| binary)
+    }
+
+    pub(crate) fn search_for_java_binary(path: &Path) -> Option<PathBuf> {
         if path.is_file() {
             return Some(path.to_path_buf());
         }
@@ -1296,7 +1686,7 @@ impl Launcher {
             for fragment_index in start..paths.len() {
                 let fragment = paths[fragment_index];
                 new_path.push(fragment);
-                if fragment_index == paths.len()-1 {
+                if fragment_index == paths.len() - 1 {
                     if new_path.is_file() {
                         return Some(new_path);
                     } else {
@@ -1349,11 +1739,11 @@ fn expand_logging_argument(argument: &str, path: &Path) -> OsString {
         } else if dollar_last && character == '{' {
             let remaining = &argument[i..];
             if let Some(end) = remaining.find('}') {
-                let to_expand = &argument[i+1..i+end];
+                let to_expand = &argument[i + 1..i + end];
                 if to_expand == "path" {
-                    builder.push(&argument[copied_to_builder..i-1]);
+                    builder.push(&argument[copied_to_builder..i - 1]);
                     builder.push(path.as_os_str());
-                    copied_to_builder = i+end+1;
+                    copied_to_builder = i + end + 1;
                 } else {
                     panic!("Unsupported argument: {:?}", to_expand);
                 }
@@ -1388,6 +1778,36 @@ fn calculate_natives_dirname(artifacts: &[GameLibraryArtifact]) -> String {
     hex::encode(combined)
 }
 
+/// The Java major version a runtime ships, read off the front of its version name.
+///
+/// Ordering by this rather than by the name is what keeps Java 17 above Java 9, which
+/// sorting the names as text would get backwards.
+fn java_major_version(version: &str) -> u32 {
+    version.split_once('.').map_or(version, |(major, _)| major).parse().unwrap_or(0)
+}
+
+/// The key Mojang's runtime manifest uses for the platform this is running on.
+fn mojang_runtime_platform() -> Ustr {
+    mojang_runtime_platform_candidates().remove(0)
+}
+
+/// The platform keys worth looking at, most specific first. Only arm64 macOS has a second
+/// entry: it can run the x86 runtimes through Rosetta, which the launch path relies on when
+/// a runtime isn't published for arm64 at all.
+fn mojang_runtime_platform_candidates() -> Vec<Ustr> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => vec!["linux".into()],
+        ("linux", "x86") => vec!["linux-i386".into()],
+        ("macos", "x86_64") => vec!["mac-os".into()],
+        ("macos", "aarch64") => vec!["mac-os-arm64".into(), "mac-os".into()],
+        ("windows", "aarch64") => vec!["windows-arm64".into()],
+        ("windows", "x86_64") => vec!["windows-x64".into()],
+        ("windows", "x86") => vec!["windows-x86".into()],
+        ("macos", b) => vec![format!("mac-os-{b}").into()],
+        (a, b) => vec![format!("{a}-{b}").into()],
+    }
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum LoadJavaRuntimeError {
     #[error("Failed to load remote content:\n{0}")]
@@ -1418,11 +1838,43 @@ pub enum LoadJavaRuntimeError {
     UnableToFindExternalBinary(u32, Vec<u32>),
 }
 
+/// How the files a launch needs, already downloaded, are checked before they're used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileCheck {
+    /// Every file is hashed, and one that doesn't match is downloaded again.
+    Hash,
+    /// A file that's there at the size it should be is used as it is. What's missing or the wrong
+    /// size is still downloaded and hashed. For an instance that skips integrity checks, where
+    /// hashing the runtime, every asset and every library on each launch is too slow.
+    Size,
+}
+
+impl FileCheck {
+    pub(crate) fn for_instance(configuration: &InstanceConfiguration) -> Self {
+        if configuration.skip_integrity_checks {
+            FileCheck::Size
+        } else {
+            FileCheck::Hash
+        }
+    }
+
+    /// Whether the file at `path` can be used without downloading it again. Blocks on the disk.
+    fn is_usable(self, path: &Path, expected_hash: [u8; 20], expected_size: Option<u32>) -> bool {
+        match self {
+            FileCheck::Hash => crate::fs::check_sha1_hash(path, expected_hash).unwrap_or(false),
+            FileCheck::Size => std::fs::metadata(path).is_ok_and(|metadata| {
+                metadata.is_file() && expected_size.is_none_or(|size| metadata.len() == u64::from(size))
+            }),
+        }
+    }
+}
+
 async fn do_java_runtime_load(
     http_client: &reqwest::Client,
     runtime_component_dir: PathBuf,
     fresh_install: bool,
     runtime: Arc<JavaRuntimeComponentManifest>,
+    file_check: FileCheck,
     java_runtime_tracker: &ProgressTracker,
 ) -> Result<PathBuf, LoadJavaRuntimeError> {
     let mut links = HashMap::new();
@@ -1462,10 +1914,12 @@ async fn do_java_runtime_load(
                 let task = async move {
                     let valid_hash_on_disk = {
                         let path = path.clone();
+                        let size = downloads.raw.size;
                         let permit = disk_semaphore.acquire().await.unwrap();
-                        let result = tokio::task::spawn_blocking(move || {
-                            crate::fs::check_sha1_hash(&path, expected_hash).unwrap_or(false)
-                        }).await.unwrap();
+                        let result =
+                            tokio::task::spawn_blocking(move || file_check.is_usable(&path, expected_hash, Some(size)))
+                                .await
+                                .unwrap();
                         drop(permit);
                         result
                     };
@@ -1500,7 +1954,9 @@ async fn do_java_runtime_load(
                             let mut output = Vec::new();
                             lzma_rs::lzma_decompress(&mut std::io::Cursor::new(bytes), &mut output)?;
                             Ok(output)
-                        }).await.unwrap();
+                        })
+                        .await
+                        .unwrap();
 
                         match result {
                             Ok(decompressed) => Ok(decompressed),
@@ -1536,7 +1992,9 @@ async fn do_java_runtime_load(
                             let actual_hash = hasher.finalize();
 
                             expected_hash == *actual_hash
-                        }).await.unwrap()
+                        })
+                        .await
+                        .unwrap()
                     };
 
                     if !valid_hash {
@@ -1628,6 +2086,7 @@ async fn do_asset_objects_load(
     http_client: &reqwest::Client,
     assets_index: Arc<AssetsIndex>,
     assets_objects_dir: Arc<Path>,
+    file_check: FileCheck,
     assets_tracker: &ProgressTracker,
 ) -> Result<(), LoadAssetObjectsError> {
     // Limit max concurrent connections to 8 to avoid ratelimiting issues
@@ -1662,10 +2121,12 @@ async fn do_asset_objects_load(
         let task = async move {
             let valid_hash_on_disk = {
                 let path = path.clone();
+                let size = asset.size;
                 let permit = disk_semaphore.acquire().await.unwrap();
-                let result = tokio::task::spawn_blocking(move || {
-                    crate::fs::check_sha1_hash(&path, expected_hash).unwrap_or(false)
-                }).await.unwrap();
+                let result =
+                    tokio::task::spawn_blocking(move || file_check.is_usable(&path, expected_hash, Some(size)))
+                        .await
+                        .unwrap();
                 drop(permit);
                 result
             };
@@ -1698,7 +2159,9 @@ async fn do_asset_objects_load(
                     let actual_hash = hasher.finalize();
 
                     expected_hash == *actual_hash
-                }).await.unwrap()
+                })
+                .await
+                .unwrap()
             };
 
             if !correct_hash {
@@ -1739,6 +2202,7 @@ async fn do_libraries_load(
     http_client: &reqwest::Client,
     artifacts: &[GameLibraryArtifact],
     libraries_dir: Arc<Path>,
+    file_check: FileCheck,
     libraries_tracker: &ProgressTracker,
 ) -> Result<Vec<(Ustr, PathBuf)>, LoadLibrariesError> {
     // Limit max concurrent connections to 8 to avoid ratelimiting issues
@@ -1783,10 +2247,12 @@ async fn do_libraries_load(
         let task = async move {
             let valid_hash_on_disk = if let Some(expected_hash) = expected_hash {
                 let artifact_path = artifact_path.clone();
+                let size = artifact.size;
                 let permit = disk_semaphore.acquire().await.unwrap();
-                let result = tokio::task::spawn_blocking(move || {
-                    crate::fs::check_sha1_hash(&artifact_path, expected_hash).unwrap_or(false)
-                }).await.unwrap();
+                let result =
+                    tokio::task::spawn_blocking(move || file_check.is_usable(&artifact_path, expected_hash, size))
+                        .await
+                        .unwrap();
                 drop(permit);
                 result
             } else {
@@ -1808,7 +2274,9 @@ async fn do_libraries_load(
             let bytes = Arc::new(response.bytes().await?);
             drop(permit);
 
-            if let Some(artifact_size) = artifact.size && bytes.len() != artifact_size as usize {
+            if let Some(artifact_size) = artifact.size
+                && bytes.len() != artifact_size as usize
+            {
                 return Err(LoadLibrariesError::WrongResponseSize(artifact_size as usize, bytes.len()));
             }
 
@@ -1822,7 +2290,9 @@ async fn do_libraries_load(
                         let actual_hash = hasher.finalize();
 
                         expected_hash == *actual_hash
-                    }).await.unwrap()
+                    })
+                    .await
+                    .unwrap()
                 } else {
                     true
                 }
@@ -1926,7 +2396,9 @@ impl LaunchRuleContext {
         // Remove duplicate libraries
         let mut deduplicated_libraries: HashMap<String, (GameLibrary, Vec<isize>)> = HashMap::new();
         for library in libraries {
-            if let Some(rules) = &library.rules && !self.check_rules(rules) {
+            if let Some(rules) = &library.rules
+                && !self.check_rules(rules)
+            {
                 continue;
             }
 
@@ -1961,7 +2433,9 @@ impl LaunchRuleContext {
 
         for library in deduplicated_libraries.into_values().map(|v| v.0) {
             if let Some(artifact) = &library.downloads.artifact {
-                let empty = if let Some(artifact_size) = artifact.size && artifact_size <= 22 {
+                let empty = if let Some(artifact_size) = artifact.size
+                    && artifact_size <= 22
+                {
                     true
                 } else {
                     false
@@ -2011,7 +2485,8 @@ impl LaunchRuleContext {
                 // be generated by the client so we set this to false
                 return false;
             }
-            if features.is_quick_play_singleplayer && !matches!(self.quick_play, Some(QuickPlayLaunch::Singleplayer(_))) {
+            if features.is_quick_play_singleplayer && !matches!(self.quick_play, Some(QuickPlayLaunch::Singleplayer(_)))
+            {
                 return false;
             }
             if features.is_quick_play_multiplayer && !matches!(self.quick_play, Some(QuickPlayLaunch::Multiplayer(_))) {
@@ -2047,7 +2522,9 @@ impl LaunchRuleContext {
                     },
                 }
             }
-            if let Some(version) = &os.version && let Ok(regex) = Regex::new(version.as_str()) {
+            if let Some(version) = &os.version
+                && let Ok(regex) = Regex::new(version.as_str())
+            {
                 static OS_VERSION: OnceLock<String> = OnceLock::new();
                 let os_version = OS_VERSION.get_or_init(|| format!("{}", os_info::get().version()));
                 if !regex.is_match(os_version) {
@@ -2079,13 +2556,21 @@ pub struct LaunchContext {
 }
 
 impl LaunchContext {
-    pub async fn launch(mut self, version_info: &MinecraftVersion, read_game_output: bool) -> std::io::Result<PandoraChild> {
+    pub async fn launch(
+        mut self,
+        version_info: &MinecraftVersion,
+        read_game_output: bool,
+    ) -> std::io::Result<PandoraChild> {
         let mut wrapping_command: Vec<Cow<'static, OsStr>> = Vec::new();
 
-        if let Some(InstanceWrapperCommandConfiguration { enabled: true, ref flags }) = self.configuration.wrapper_command {
+        if let Some(InstanceWrapperCommandConfiguration {
+            enabled: true,
+            ref flags,
+        }) = self.configuration.wrapper_command
+        {
             let split = match shell_words::split(&flags) {
-              Ok(split) => split,
-              Err(_) =>  flags.split_whitespace().map(|f| f.to_string()).collect()
+                Ok(split) => split,
+                Err(_) => flags.split_whitespace().map(|f| f.to_string()).collect(),
             };
             for arg in split {
                 wrapping_command.push(Cow::Owned(OsString::from(arg)));
@@ -2094,10 +2579,14 @@ impl LaunchContext {
 
         #[cfg(target_os = "linux")]
         if let Some(linux_wrapper) = &self.configuration.linux_wrapper {
-            if linux_wrapper.use_mangohud && let Some(mangohud) = command::get_command_path("mangohud") {
+            if linux_wrapper.use_mangohud
+                && let Some(mangohud) = command::get_command_path("mangohud")
+            {
                 wrapping_command.push(mangohud.as_os_str().to_os_string().into());
             }
-            if linux_wrapper.use_gamemode && let Some(gamemoderun) = command::get_command_path("gamemoderun") {
+            if linux_wrapper.use_gamemode
+                && let Some(gamemoderun) = command::get_command_path("gamemoderun")
+            {
                 wrapping_command.push(gamemoderun.as_os_str().to_os_string().into());
             }
         }
@@ -2115,7 +2604,10 @@ impl LaunchContext {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "java bin folder is missing parent"));
         };
         if !java_path_parent_parent.join("lib").is_dir() {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "java root folder must contain 'lib'"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "java root folder must contain 'lib'",
+            ));
         }
 
         wrapping_command.push(self.java_path.clone().into_os_string().into());
@@ -2150,19 +2642,24 @@ impl LaunchContext {
                             break;
                         }
                     }
-
                 }
             }
         }
 
-        #[cfg(target_os = "linux")] {
+        #[cfg(target_os = "linux")]
+        {
             if self.configuration.linux_wrapper.map(|w| w.use_discrete_gpu).unwrap_or(true) {
                 if let Err(err) = linux_gpu::use_discrete_gpu(&mut command) {
                     log::error!("Error while setting up environment variables for discrete gpu: {err:?}");
                     command.env("DRI_PRIME", "1");
                 }
             }
-            if self.configuration.linux_wrapper.map(|w| w.disable_gl_threaded_optimizations).unwrap_or(false) {
+            if self
+                .configuration
+                .linux_wrapper
+                .map(|w| w.disable_gl_threaded_optimizations)
+                .unwrap_or(false)
+            {
                 command.env("__GL_THREADED_OPTIMIZATIONS", "0");
             }
         }
@@ -2189,7 +2686,9 @@ impl LaunchContext {
         command.arg("-Dsun.stderr.encoding=UTF-8");
 
         // This is only needed for 1.18.2 and below, but lets just add it for all versions
-        if self.configuration.loader == Loader::Forge && version_info.java_version.as_ref().map_or(0, |v| v.major_version) > 8 {
+        if self.configuration.loader == Loader::Forge
+            && version_info.java_version.as_ref().map_or(0, |v| v.major_version) > 8
+        {
             command.arg("--add-exports");
             command.arg("cpw.mods.bootstraplauncher/cpw.mods.bootstraplauncher=ALL-UNNAMED");
         }
@@ -2212,12 +2711,16 @@ impl LaunchContext {
             command.arg(log_configuration.to_os_string());
         }
 
-        if let Some(memory) = &self.configuration.memory && memory.enabled {
+        if let Some(memory) = &self.configuration.memory
+            && memory.enabled
+        {
             command.arg(format!("-Xms{}m", memory.min));
             command.arg(format!("-Xmx{}m", memory.max.max(memory.min).max(128)));
         }
 
-        if let Some(jvm_flags) = &self.configuration.jvm_flags && jvm_flags.enabled {
+        if let Some(jvm_flags) = &self.configuration.jvm_flags
+            && jvm_flags.enabled
+        {
             if let Ok(split) = shell_words::split(&jvm_flags.flags) {
                 for arg in split {
                     command.arg(arg.to_string());
@@ -2232,8 +2735,7 @@ impl LaunchContext {
         command.arg("com.moulberry.pandora.LaunchWrapper");
 
         if let Some(path) = std::env::var_os("PATH") {
-            let new_paths = std::env::split_paths(&path)
-                .chain([self.natives_dir.clone()]);
+            let new_paths = std::env::split_paths(&path).chain([self.natives_dir.clone()]);
             if let Ok(new_path_arg) = std::env::join_paths(new_paths) {
                 command.env("PATH", new_path_arg);
             }
@@ -2244,7 +2746,10 @@ impl LaunchContext {
             if !command::is_command_available("bwrap") {
                 return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing 'bwrap' command for sandbox"));
             } else if !command::is_command_available("xdg-dbus-proxy") {
-                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing 'xdg-dbus-proxy' command for sandbox"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "missing 'xdg-dbus-proxy' command for sandbox",
+                ));
             }
 
             let mut allow_read = vec![
@@ -2257,34 +2762,36 @@ impl LaunchContext {
 
             // Some java installations will contain symlinks to external folders (e.g. arch symlinks conf, legal and man)
             for folder in ["bin", "conf", "demo", "include", "jmods", "legal", "lib", "man"] {
-                if let Ok(real_dir) =  java_path_parent_parent.join(folder).canonicalize()
+                if let Ok(real_dir) = java_path_parent_parent.join(folder).canonicalize()
                     && !real_dir.starts_with(java_path_parent_parent)
                 {
                     allow_read.push(real_dir.into());
                 }
             }
 
-            command.spawn_sandboxed(PandoraSandbox {
-                allow_read,
-                allow_write: vec![
-                    self.game_dir.clone(),
-                    self.natives_dir.clone().into(),
-                    self.synced_dir.clone(),
-                    self.assets_root.clone(),
-                ],
-                is_jvm: true,
-                grant_network_access: true,
-                #[cfg(target_os = "linux")]
-                sandbox_dir: self.sandbox_dir.clone(),
-                #[cfg(windows)]
-                name: Arc::from(OsStr::new("PandoraInstanceSandbox")),
-                #[cfg(windows)]
-                description: Arc::from(OsStr::new("Sandbox for Minecraft instances run by Pandora Launcher")),
-                #[cfg(windows)]
-                self_elevate_for_acl_arg: Some(PandoraArg::from(OsStr::new("--internal-set-traverse-acls"))),
-                #[cfg(windows)]
-                grant_winsta_writeattributes: true,
-            }).await?
+            command
+                .spawn_sandboxed(PandoraSandbox {
+                    allow_read,
+                    allow_write: vec![
+                        self.game_dir.clone(),
+                        self.natives_dir.clone().into(),
+                        self.synced_dir.clone(),
+                        self.assets_root.clone(),
+                    ],
+                    is_jvm: true,
+                    grant_network_access: true,
+                    #[cfg(target_os = "linux")]
+                    sandbox_dir: self.sandbox_dir.clone(),
+                    #[cfg(windows)]
+                    name: Arc::from(OsStr::new("PandoraInstanceSandbox")),
+                    #[cfg(windows)]
+                    description: Arc::from(OsStr::new("Sandbox for Minecraft instances run by Pandora Launcher")),
+                    #[cfg(windows)]
+                    self_elevate_for_acl_arg: Some(PandoraArg::from(OsStr::new("--internal-set-traverse-acls"))),
+                    #[cfg(windows)]
+                    grant_winsta_writeattributes: true,
+                })
+                .await?
         } else {
             command.spawn().await?
         };
@@ -2375,12 +2882,12 @@ impl LaunchContext {
             } else if dollar_last && character == '{' {
                 let remaining = &argument[i..];
                 if let Some(end) = remaining.find('}') {
-                    let to_expand = &argument[i+1..i+end];
+                    let to_expand = &argument[i + 1..i + end];
                     if let Some(to_expand) = ArgumentExpansionKey::from_str(to_expand) {
                         let expanded = self.resolve_expansion(to_expand);
-                        builder.push(&argument[copied_to_builder..i-1]);
+                        builder.push(&argument[copied_to_builder..i - 1]);
                         builder.push(expanded);
-                        copied_to_builder = i+end+1;
+                        copied_to_builder = i + end + 1;
                     } else {
                         panic!("Unsupported argument: {:?}", to_expand);
                     }
@@ -2400,12 +2907,14 @@ impl LaunchContext {
         match key {
             ArgumentExpansionKey::NativesDirectory => self.natives_dir.as_os_str().into(),
             ArgumentExpansionKey::LibrariesDirectory => self.libraries_dir.as_os_str().into(),
-            ArgumentExpansionKey::ClasspathSeparator => if cfg!(unix) {
-                OsStr::new(":").into()
-            } else if cfg!(windows) {
-                OsStr::new(";").into()
-            } else {
-                panic!("Unsupported platform")
+            ArgumentExpansionKey::ClasspathSeparator => {
+                if cfg!(unix) {
+                    OsStr::new(":").into()
+                } else if cfg!(windows) {
+                    OsStr::new(";").into()
+                } else {
+                    panic!("Unsupported platform")
+                }
             },
             ArgumentExpansionKey::LauncherName => OsStr::new("PandoraLauncher").into(),
             ArgumentExpansionKey::LauncherVersion => OsStr::new("1.0.0").into(),
@@ -2416,19 +2925,26 @@ impl LaunchContext {
             ArgumentExpansionKey::AssetsRoot => self.assets_root.as_os_str().into(),
             ArgumentExpansionKey::AssetsIndexName => OsStr::new(&self.assets_index_name).into(),
             ArgumentExpansionKey::AuthUuid => OsString::from(self.login_info.uuid.as_hyphenated().to_string()).into(),
-            ArgumentExpansionKey::AuthAccessToken => OsStr::new(if let Some(access_token) = &self.login_info.access_token {
-                access_token.secret()
-            } else {
-                "offline"
-            }).into(),
+            ArgumentExpansionKey::AuthAccessToken => {
+                OsStr::new(if let Some(access_token) = &self.login_info.access_token {
+                    access_token.secret()
+                } else {
+                    "offline"
+                })
+                .into()
+            },
             ArgumentExpansionKey::Clientid => OsStr::new("").into(), // These are just used for telemetry
             ArgumentExpansionKey::AuthXuid => OsStr::new("").into(), // These are just used for telemetry
             ArgumentExpansionKey::VersionType => OsStr::new("release").into(),
             ArgumentExpansionKey::QuickPlayPath => OsStr::new("quickPlay/log.json").into(),
             ArgumentExpansionKey::UserProperties => OsStr::new("{}").into(),
             ArgumentExpansionKey::UserType => OsStr::new("msa").into(),
-            ArgumentExpansionKey::ResolutionWidth => OsString::from(format!("{}", self.rule_context.custom_resolution.unwrap().0)).into(),
-            ArgumentExpansionKey::ResolutionHeight => OsString::from(format!("{}", self.rule_context.custom_resolution.unwrap().1)).into(),
+            ArgumentExpansionKey::ResolutionWidth => {
+                OsString::from(format!("{}", self.rule_context.custom_resolution.unwrap().0)).into()
+            },
+            ArgumentExpansionKey::ResolutionHeight => {
+                OsString::from(format!("{}", self.rule_context.custom_resolution.unwrap().1)).into()
+            },
             ArgumentExpansionKey::QuickPlaySingleplayer => {
                 if let Some(QuickPlayLaunch::Singleplayer(target)) = &self.rule_context.quick_play {
                     target.into()
@@ -2477,11 +2993,11 @@ fn expand_forge_argument<'a>(argument: &'a str, map: &FxHashMap<String, OsString
         if character == '{' {
             let remaining = &argument[i..];
             if let Some(end) = remaining.find('}') {
-                let to_expand = &argument[i+1..i+end];
+                let to_expand = &argument[i + 1..i + end];
                 if let Some(expanded) = map.get(to_expand) {
                     builder.push(&argument[copied_to_builder..i]);
                     builder.push(expanded);
-                    copied_to_builder = i+end+1;
+                    copied_to_builder = i + end + 1;
                 } else {
                     panic!("Unsupported argument: {:?}", to_expand);
                 }
@@ -2493,4 +3009,84 @@ fn expand_forge_argument<'a>(argument: &'a str, map: &FxHashMap<String, OsString
         return Cow::Owned(builder);
     }
     Cow::Borrowed(OsStr::new(argument))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::java_major_version;
+
+    #[test]
+    fn reads_the_major_version_off_a_runtime_version() {
+        assert_eq!(java_major_version("17.0.8"), 17);
+        assert_eq!(java_major_version("8"), 8);
+        assert_eq!(java_major_version("21.0.2"), 21);
+    }
+
+    #[test]
+    fn version_names_sort_numerically_rather_than_as_text() {
+        // Sorting the names directly would put 9 above 17, since "9" sorts after "1"
+        let mut names = vec!["9.0.4", "17.0.8", "21.0.2", "25.0.1"];
+        names.sort_by(|a, b| java_major_version(b).cmp(&java_major_version(a)));
+
+        assert_eq!(names, vec!["25.0.1", "21.0.2", "17.0.8", "9.0.4"]);
+    }
+
+    #[test]
+    fn a_version_name_without_a_number_sorts_last_rather_than_panicking() {
+        assert_eq!(java_major_version("ea"), 0);
+        assert_eq!(java_major_version(""), 0);
+    }
+
+    mod file_check {
+        use std::path::PathBuf;
+
+        use sha1::{Digest, Sha1};
+
+        use super::super::FileCheck;
+
+        fn scratch(name: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!("pandora-file-check-{}-{name}", std::process::id()));
+            _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        fn sha1(bytes: &[u8]) -> [u8; 20] {
+            Sha1::digest(bytes).into()
+        }
+
+        #[test]
+        fn hashing_catches_a_file_changed_in_place() {
+            let dir = scratch("hash");
+            let path = dir.join("asset");
+            std::fs::write(&path, b"original").unwrap();
+            let expected = sha1(b"original");
+
+            assert!(FileCheck::Hash.is_usable(&path, expected, Some(8)));
+            // Same size, different contents: only hashing notices
+            std::fs::write(&path, b"tampered").unwrap();
+            assert!(!FileCheck::Hash.is_usable(&path, expected, Some(8)));
+            assert!(FileCheck::Size.is_usable(&path, expected, Some(8)));
+
+            _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn skipping_still_fetches_what_is_missing_or_cut_short() {
+            let dir = scratch("size");
+            let path = dir.join("library.jar");
+            let expected = sha1(b"0123456789");
+
+            assert!(!FileCheck::Size.is_usable(&path, expected, Some(10)), "a missing file");
+            std::fs::write(&path, b"01234").unwrap();
+            assert!(!FileCheck::Size.is_usable(&path, expected, Some(10)), "a download that stopped halfway");
+            std::fs::write(&path, b"0123456789").unwrap();
+            assert!(FileCheck::Size.is_usable(&path, expected, Some(10)));
+            // Some libraries come without a size, and then being there is all there is to go on
+            assert!(FileCheck::Size.is_usable(&path, expected, None));
+            assert!(!FileCheck::Size.is_usable(&dir, expected, None), "a folder where the file should be");
+
+            _ = std::fs::remove_dir_all(dir);
+        }
+    }
 }

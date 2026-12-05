@@ -2,7 +2,14 @@ use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
 
 use bridge::{manual_download::{ManualCurseforgeDownload, ManualCurseforgeDownloadRequest}, message::MessageToBackend, notify_signal::KeepAliveNotifySignal};
 use gpui::{prelude::*, *};
-use gpui_component::{ActiveTheme, Disableable, WindowExt, button::{Button, ButtonVariants}, dialog::Dialog, h_flex, scroll::ScrollableElement, v_flex};
+use gpui_component::{
+    ActiveTheme, Disableable, WindowExt,
+    button::{Button, ButtonVariants},
+    dialog::Dialog,
+    h_flex,
+    scroll::ScrollableElement,
+    v_flex,
+};
 
 use crate::{component::{path_label::PathLabel, shrinking_text::ShrinkingText}, entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig};
 
@@ -144,7 +151,8 @@ pub fn open(request: ManualCurseforgeDownloadRequest, data: &DataEntities, windo
                 this.cancelled = true;
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     });
 }
 
@@ -302,7 +310,7 @@ impl ManualCurseforgeDownloadsDialog {
                     files: false,
                     directories: true,
                     multiple: false,
-                    prompt: Some(t::instance::content::manual_curseforge_downloads::choose_folder().into())
+                    prompt: Some(t::instance::content::manual_curseforge_downloads::choose_folder().into()),
                 };
                 let receiver = cx.prompt_for_paths(options);
                 cx.spawn(async move |this, cx| {
@@ -317,24 +325,46 @@ impl ManualCurseforgeDownloadsDialog {
                         this.download_path = PathLabel::new(path, this.download_path_valid);
                         cx.notify();
                     });
-                }).detach();
+                })
+                .detach();
             });
 
             let start_watching = cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.start_watching(cx);
             });
-            return modal.title(t::instance::content::manual_curseforge_downloads::title())
-                .child(v_flex().gap_2().w_full().min_w_0().line_height(rems(1.2))
-                    .child(div().w_full().whitespace_normal().child(t::instance::content::manual_curseforge_downloads::description()))
+            return modal.title(t::instance::content::manual_curseforge_downloads::title()).child(
+                v_flex()
+                    .gap_2()
+                    .w_full()
+                    .min_w_0()
+                    .line_height(rems(1.2))
+                    .child(
+                        div()
+                            .w_full()
+                            .whitespace_normal()
+                            .child(t::instance::content::manual_curseforge_downloads::description()),
+                    )
                     .child(self.download_path.button("choose-folder").on_click(select_folder))
                     // todo: translate
-                    .child(h_flex().gap_2().w_full()
-                        .child(Button::new("skip").flex_1().warning().label(t::common::skip()).on_click(move |_, window, cx| {
-                            window.close_dialog(cx);
-                        }))
-                        .child(Button::new("start").flex_1().success().label(t::common::cont()).disabled(!self.download_path_valid).on_click(start_watching))
-                    )
-                );
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .w_full()
+                            .child(Button::new("skip").flex_1().warning().label(t::common::skip()).on_click(
+                                move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                },
+                            ))
+                            .child(
+                                Button::new("start")
+                                    .flex_1()
+                                    .success()
+                                    .label(t::common::cont())
+                                    .disabled(!self.download_path_valid)
+                                    .on_click(start_watching),
+                            ),
+                    ),
+            );
         }
 
         let max_list_height = window.viewport_size().height * 0.55;
@@ -370,22 +400,38 @@ impl ManualCurseforgeDownloadsDialog {
                                 });
                             }).detach();
                         };
-                        Button::new(SharedString::new(format!("open-{}", file.file_id))).flex_shrink_0().info()
-                            .label(t::instance::content::manual_curseforge_downloads::open()).on_click(open).into_any_element()
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .px_2()
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .whitespace_nowrap()
+                                    .overflow_x_hidden()
+                                    .flex_1()
+                                    .child(SharedString::from(&file.name))
+                                    .child(
+                                        div()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(ShrinkingText::new(SharedString::from(&file.filename))),
+                                    ),
+                            )
+                            .child(trailing)
+                            .h_12()
+                            .into_any_element()
                     };
-                    h_flex().w_full().gap_2().px_2().items_center()
-                        .child(v_flex().whitespace_nowrap().overflow_x_hidden().flex_1()
-                            .child(SharedString::from(&file.name))
-                            .child(div().text_color(cx.theme().muted_foreground).child(ShrinkingText::new(SharedString::from(&file.filename))))
-                        )
-                        .child(trailing)
-                        .h_12()
-                        .into_any_element()
-                }).collect()
+                    })
+                    .collect()
             })
-        }).track_scroll(&self.scroll_handle).size_full();
+        })
+        .track_scroll(&self.scroll_handle)
+        .size_full();
 
-        let elements = div().border_1().rounded(cx.theme().radius_lg).border_color(cx.theme().border)
+        let elements = div()
+            .border_1()
+            .rounded(cx.theme().radius_lg)
+            .border_color(cx.theme().border)
             .w_full()
             .h(list_height)
             .child(uniform_list)

@@ -62,12 +62,13 @@ pub struct ModrinthSearchResult {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModrinthHit {
-    // pub slug: Option<Arc<str>>,
+    pub slug: Option<Arc<str>>,
     pub title: Option<Arc<str>>,
     pub description: Option<Arc<str>>,
     // pub categories: Option<Arc<[Arc<str>]>>,
     pub client_side: Option<ModrinthSideRequirement>,
     pub server_side: Option<ModrinthSideRequirement>,
+    pub environment: Option<Arc<[ModrinthEnvironment]>>,
     pub project_type: ModrinthProjectType,
     pub downloads: u64,
     pub icon_url: Option<Arc<str>>,
@@ -97,15 +98,49 @@ pub enum ModrinthSideRequirement {
     Unknown,
 }
 
+#[derive(PartialEq, Eq, Debug, Copy, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModrinthEnvironment {
+    ClientAndServer,
+    ClientOnly,
+    ClientOnlyServerOptional,
+    SingleplayerOnly,
+    ServerOnly,
+    ServerOnlyClientOptional,
+    DedicatedServerOnly,
+    ClientOrServer,
+    ClientOrServerPrefersBoth,
+    #[serde(other)]
+    Unknown,
+}
+
+impl ModrinthEnvironment {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ModrinthEnvironment::ClientAndServer => "client_and_server",
+            ModrinthEnvironment::ClientOnly => "client_only",
+            ModrinthEnvironment::ClientOnlyServerOptional => "client_only_server_optional",
+            ModrinthEnvironment::SingleplayerOnly => "singleplayer_only",
+            ModrinthEnvironment::ServerOnly => "server_only",
+            ModrinthEnvironment::ServerOnlyClientOptional => "server_only_client_optional",
+            ModrinthEnvironment::DedicatedServerOnly => "dedicated_server_only",
+            ModrinthEnvironment::ClientOrServer => "client_or_server",
+            ModrinthEnvironment::ClientOrServerPrefersBoth => "client_or_server_prefers_both",
+            ModrinthEnvironment::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Default, Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ModrinthProjectType {
     Mod,
+    Plugin,
     Modpack,
     Resourcepack,
     Shader,
     Server,
-    Plugin,
+    Datapack,
     #[serde(other)]
     #[default]
     Other,
@@ -115,11 +150,12 @@ impl ModrinthProjectType {
     pub fn as_str(self) -> &'static str {
         match self {
             ModrinthProjectType::Mod => "mod",
+            ModrinthProjectType::Plugin => "plugin",
             ModrinthProjectType::Modpack => "modpack",
             ModrinthProjectType::Resourcepack => "resourcepack",
             ModrinthProjectType::Shader => "shader",
             ModrinthProjectType::Server => "server",
-            ModrinthProjectType::Plugin => "plugin",
+            ModrinthProjectType::Datapack => "datapack",
             ModrinthProjectType::Other => "other",
         }
     }
@@ -129,6 +165,21 @@ impl ModrinthProjectType {
             Self::Mod | Self::Modpack => true,
             _ => false,
         }
+    }
+
+    /// Mods, plugins and modpacks are the project types that are tied to a mod loader, and so the
+    /// only ones the search can filter by game version or loader.
+    pub fn has_loader_and_version(self) -> bool {
+        match self {
+            Self::Mod | Self::Plugin | Self::Modpack => true,
+            _ => false,
+        }
+    }
+
+    /// Modpacks are described purely by categories on Modrinth and carry no `loaders`, so their
+    /// loader facet has to go through `categories` instead.
+    pub fn loader_facet_uses_categories(self) -> bool {
+        self == Self::Modpack
     }
 }
 
@@ -185,6 +236,14 @@ pub enum ModrinthLoader {
     Iris,
     Optifine,
     Canvas,
+    // Datapacks
+    Datapack,
+    // Plugins
+    Paper,
+    Spigot,
+    Bukkit,
+    Purpur,
+    Folia,
     // Other
     #[serde(other)]
     Unknown,
@@ -197,6 +256,14 @@ impl ModrinthLoader {
             ModrinthLoader::Minecraft => Some("resourcepacks"),
             ModrinthLoader::Iris | ModrinthLoader::Optifine => Some("shaderpacks"),
             ModrinthLoader::Canvas => Some("resourcepacks"),
+            // Where a client instance keeps datapacks, as the Modrinth App does; a server's are
+            // moved into its world when installed
+            ModrinthLoader::Datapack => Some("datapacks"),
+            ModrinthLoader::Paper
+            | ModrinthLoader::Spigot
+            | ModrinthLoader::Bukkit
+            | ModrinthLoader::Purpur
+            | ModrinthLoader::Folia => Some("plugins"),
             ModrinthLoader::Unknown => None,
         }
     }
@@ -210,6 +277,12 @@ impl ModrinthLoader {
             Self::Iris => "Iris",
             Self::Optifine => "Optifine",
             Self::Canvas => "Canvas",
+            Self::Datapack => "Datapack",
+            Self::Paper => "Paper",
+            Self::Spigot => "Spigot",
+            Self::Bukkit => "Bukkit",
+            Self::Purpur => "Purpur",
+            Self::Folia => "Folia",
             Self::Unknown => "Unknown",
         }
     }
@@ -223,6 +296,12 @@ impl ModrinthLoader {
             Self::Iris => "iris",
             Self::Optifine => "optifine",
             Self::Canvas => "canvas",
+            Self::Datapack => "datapack",
+            Self::Paper => "paper",
+            Self::Spigot => "spigot",
+            Self::Bukkit => "bukkit",
+            Self::Purpur => "purpur",
+            Self::Folia => "folia",
             Self::Unknown => "unknown",
         }
     }
@@ -236,6 +315,12 @@ impl ModrinthLoader {
             "Iris" | "iris" => Self::Iris,
             "Optifine" | "optifine" => Self::Optifine,
             "Canvas" | "canvas" => Self::Canvas,
+            "Datapack" | "datapack" => Self::Datapack,
+            "Paper" | "paper" => Self::Paper,
+            "Spigot" | "spigot" => Self::Spigot,
+            "Bukkit" | "bukkit" => Self::Bukkit,
+            "Purpur" | "purpur" => Self::Purpur,
+            "Folia" | "folia" => Self::Folia,
             _ => Self::Unknown,
         }
     }
@@ -249,6 +334,12 @@ impl ModrinthLoader {
             ModrinthLoader::Iris => None,
             ModrinthLoader::Optifine => None,
             ModrinthLoader::Canvas => None,
+            ModrinthLoader::Datapack => None,
+            ModrinthLoader::Paper | ModrinthLoader::Spigot | ModrinthLoader::Bukkit | ModrinthLoader::Purpur => {
+                Some(Loader::Paper)
+            },
+            // Folia-only plugins can't run on a Paper server
+            ModrinthLoader::Folia => None,
             ModrinthLoader::Unknown => None,
         }
     }
@@ -319,6 +410,104 @@ pub struct ModrinthProjectRequest {
     pub project_id: Arc<str>,
 }
 
+/// A project's content disclosures, from `/v3/project/{id}/disclosures`.
+#[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct ModrinthDisclosuresRequest {
+    pub project_id: Arc<str>,
+}
+
+/// What a project discloses about itself before anyone downloads it: advertising, paid features,
+/// telemetry, generative AI and so on. Modrinth shows these in the Details panel of a project page.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModrinthDisclosuresResult {
+    #[serde(default)]
+    pub disclosures: Vec<ModrinthDisclosure>,
+}
+
+impl ModrinthDisclosuresResult {
+    /// The disclosures the project still makes. One its creator removed stays in the list with a
+    /// deletion time.
+    pub fn active(&self) -> impl Iterator<Item = &ModrinthDisclosureKind> {
+        self.disclosures
+            .iter()
+            .filter(|disclosure| disclosure.deleted_at.is_none())
+            .map(|disclosure| &disclosure.kind)
+            .filter(|kind| !matches!(kind, ModrinthDisclosureKind::Unknown))
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModrinthDisclosure {
+    #[serde(flatten)]
+    pub kind: ModrinthDisclosureKind,
+    #[serde(default)]
+    pub deleted_at: Option<Arc<str>>,
+}
+
+/// The kinds of disclosure, with whatever detail the creator gave. Free-form values such as the
+/// telemetry consent are kept as strings, so that one Modrinth adds later doesn't stop the rest of
+/// the list from loading.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ModrinthDisclosureKind {
+    AiContent {
+        #[serde(default)]
+        note: Option<Arc<str>>,
+        /// Any of `code`, `assets` and `text`.
+        #[serde(default)]
+        uses: Vec<Arc<str>>,
+    },
+    AiFunctionality {
+        #[serde(default)]
+        note: Option<Arc<str>>,
+    },
+    Advertisements {
+        #[serde(default)]
+        note: Option<Arc<str>>,
+    },
+    EpilepsyTriggers {
+        #[serde(default)]
+        note: Option<Arc<str>>,
+    },
+    SystemInteractions {
+        #[serde(default)]
+        note: Option<Arc<str>>,
+        #[serde(default)]
+        interactions: Vec<Arc<str>>,
+    },
+    Telemetry {
+        /// `opt_in`, `opt_out` or `always_active`.
+        #[serde(default)]
+        consent: Option<Arc<str>>,
+        #[serde(default)]
+        data_collected: Vec<Arc<str>>,
+    },
+    DerivativeWork {
+        #[serde(default)]
+        sources: Vec<ModrinthDerivativeSource>,
+    },
+    PaidFeatures {
+        #[serde(default)]
+        features: Vec<Arc<str>>,
+    },
+    Archived {
+        #[serde(default)]
+        note: Option<Arc<str>>,
+    },
+    /// A kind this launcher doesn't know yet.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModrinthDerivativeSource {
+    pub label: Arc<str>,
+    #[serde(default)]
+    pub link: Option<Arc<str>>,
+    #[serde(default)]
+    pub note: Option<Arc<str>>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModrinthProjectResult {
     pub id: Arc<str>,
@@ -332,6 +521,7 @@ pub struct ModrinthProjectResult {
     pub icon_url: Option<Arc<str>>,
     pub client_side: Option<ModrinthSideRequirement>,
     pub server_side: Option<ModrinthSideRequirement>,
+    pub environment: Option<Arc<[ModrinthEnvironment]>>,
     pub categories: Option<Arc<[ustr::Ustr]>>,
     pub additional_categories: Option<Arc<[ustr::Ustr]>>,
     pub game_versions: Option<Arc<[Arc<str>]>>,
@@ -436,4 +626,29 @@ pub struct ModrinthServerPingData {
     pub version_name: Option<Arc<str>>,
     pub players_online: i64,
     pub players_max: i64,
+}
+
+#[cfg(test)]
+mod disclosure_tests {
+    use super::{ModrinthDisclosureKind, ModrinthDisclosuresResult};
+
+    #[test]
+    fn reads_disclosures_and_skips_removed_and_unknown_ones() {
+        // Essential's, as the API answered it, plus a removed one and a kind from the future
+        let json = r#"{"disclosures":[
+            {"type":"advertisements","note":"A list of featured servers is visible in the multiplayer menu","updated_at":"2026-08-13T16:36:47Z"},
+            {"type":"paid_features","features":["Optional cosmetics are available for purchase"],"updated_at":"2026-08-13T16:34:31Z"},
+            {"type":"telemetry","consent":"opt_out","data_collected":["https://essential.gg/privacy-policy"],"updated_at":"2026-08-13T16:29:52Z"},
+            {"type":"archived","note":null,"updated_at":"2026-08-13T16:29:52Z","deleted_at":"2026-09-01T00:00:00Z"},
+            {"type":"something_new","whatever":1,"updated_at":"2026-08-13T16:29:52Z"}
+        ]}"#;
+        let result: ModrinthDisclosuresResult = serde_json::from_str(json).unwrap();
+        let active: Vec<_> = result.active().collect();
+        assert_eq!(active.len(), 3);
+        assert!(matches!(active[0], ModrinthDisclosureKind::Advertisements { note: Some(_) }));
+        assert!(matches!(active[1], ModrinthDisclosureKind::PaidFeatures { features } if features.len() == 1));
+        assert!(
+            matches!(active[2], ModrinthDisclosureKind::Telemetry { consent: Some(consent), .. } if &**consent == "opt_out")
+        );
+    }
 }

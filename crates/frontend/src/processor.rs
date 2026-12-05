@@ -1,10 +1,26 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
-use bridge::{instance::InstanceStatus, message::{BridgeNotificationType, MessageToFrontend}, quit::QuitCoordinator};
+use bridge::{
+    instance::InstanceStatus,
+    message::{BridgeNotificationType, MessageToFrontend},
+    quit::QuitCoordinator,
+};
 use gpui::{AnyWindowHandle, App, SharedString, Window};
-use gpui_component::{notification::{Notification, NotificationType}, Root, WindowExt};
+use gpui_component::{
+    WindowExt,
+    notification::{Notification, NotificationType},
+};
 
-use crate::{entity::{DataEntities, account::AccountEntries, instance::{ContentStates, InstanceEntries}, metadata::FrontendMetadata, server::ServerInstances}, interface_config::InterfaceConfig, root::LauncherRoot};
+use crate::{
+    entity::{
+        DataEntities,
+        account::AccountEntries,
+        instance::{ContentStates, InstanceEntries},
+        metadata::FrontendMetadata,
+    },
+    interface_config::InterfaceConfig,
+    modals::update_prompt::{self, PendingRestart, PendingUpdate},
+};
 
 pub struct Processor {
     data: DataEntities,
@@ -37,14 +53,54 @@ impl Processor {
     }
 
     #[inline(always)]
-    pub fn with_main_window(&mut self, message: MessageToFrontend, cx: &mut App, func: impl FnOnce(&mut Processor, MessageToFrontend, &mut Window, &mut App)) {
+    pub fn with_main_window(
+        &mut self,
+        message: MessageToFrontend,
+        cx: &mut App,
+        func: impl FnOnce(&mut Processor, MessageToFrontend, &mut Window, &mut App),
+    ) {
         let Some(handle) = self.main_window_handle else {
             self.waiting_for_window.push(message);
             return;
         };
 
+        // The user can close the main window while a server keeps the backend alive. In that
+        // case the handle is still present but no longer updates, so retain the message for the
+        // next main window instead of silently dropping it.
+        let mut message = Some(message);
+        if handle
+            .update(cx, |_, window, cx| {
+                if let Some(message) = message.take() {
+                    (func)(self, message, window, cx);
+                }
+            })
+            .is_err()
+        {
+            self.main_window_handle = None;
+            if let Some(message) = message {
+                self.waiting_for_window.push(message);
+            }
+        }
+    }
+
+    /// Someone opening the launcher while this one runs means to open what's installed now. If
+    /// that isn't this version any more, because it was updated or reinstalled underneath us,
+    /// they'd otherwise be handed this old one without a word.
+    fn offer_restart_if_replaced(&self, cx: &mut App) {
+        let install = bridge::launcher::current();
+        let Some(handle) = self.main_window_handle else {
+            return;
+        };
+        if !install.has_been_replaced() {
+            return;
+        }
+
+        let restart = PendingRestart {
+            relaunch: install.executable.clone().into(),
+            version: None,
+        };
         _ = handle.update(cx, |_, window, cx| {
-            (func)(self, message, window, cx);
+            update_prompt::offer_restart(restart, &self.data, window, cx);
         });
     }
 
@@ -66,7 +122,7 @@ impl Processor {
                 playtime,
                 worlds_state,
                 servers_state,
-                content_states
+                content_states,
             } => {
                 InstanceEntries::add(
                     &self.data.instances,
@@ -82,6 +138,7 @@ impl Processor {
                     ContentStates::new(id, content_states, self.data.backend_handle.clone()),
                     cx,
                 );
+                crate::interface_config::migrate_instance_group(id, &self.data.backend_handle, cx);
             },
             MessageToFrontend::InstanceRemoved { id } => {
                 InstanceEntries::remove(&self.data.instances, id, cx);
@@ -96,7 +153,10 @@ impl Processor {
                 playtime,
                 status,
             } => {
-                if status == InstanceStatus::Running {
+                // Hiding the launcher makes sense while playing, but a server is managed from the
+                // launcher, so starting one must not take the window away
+                let is_server = configuration.server.is_some();
+                if status == InstanceStatus::Running && !is_server {
                     if InterfaceConfig::get(cx).hide_main_window_on_launch {
                         if let Some(handle) = self.main_window_handle.take() {
                             self.main_window_hidden.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -106,11 +166,16 @@ impl Processor {
                         }
                     }
                 } else if status == InstanceStatus::NotRunning {
-                    if self.main_window_handle.is_none() && self.main_window_hidden.load(std::sync::atomic::Ordering::SeqCst) {
-                        self.quit_coordinator.set_can_quit(false);
+                    if self.main_window_handle.is_none()
+                        && self.main_window_hidden.load(std::sync::atomic::Ordering::SeqCst)
+                    {
                         self.main_window_handle = Some(crate::open_main_window(&self.data, cx));
                         self.main_window_hidden.store(false, std::sync::atomic::Ordering::SeqCst);
                         self.process_messages_waiting_for_window(cx);
+
+                        // The game being gone is what lets the backend quit, so the window
+                        // coming back has to hold the launcher up again before that lands
+                        crate::sync_quit_state(&self.quit_coordinator, &self.main_window_hidden, cx);
                     }
                 }
 
@@ -136,50 +201,20 @@ impl Processor {
             MessageToFrontend::InstanceServersUpdated { id, servers } => {
                 InstanceEntries::set_servers(&self.data.instances, id, servers, cx);
             },
-            MessageToFrontend::InstanceContentUpdated { id, content_folder, content } => {
+            MessageToFrontend::InstanceContentUpdated {
+                id,
+                content_folder,
+                content,
+            } => {
                 InstanceEntries::set_content(&self.data.instances, id, content_folder, content, cx);
             },
-            MessageToFrontend::ServerInstanceAdded { summary } => {
-                ServerInstances::add(&self.data.servers, summary, cx);
-            },
-            MessageToFrontend::ServerInstanceRemoved { id } => {
-                ServerInstances::remove(&self.data.servers, id, cx);
-            },
-            MessageToFrontend::ServerInstanceModified { summary } => {
-                ServerInstances::modify(&self.data.servers, summary, cx);
-            },
-            MessageToFrontend::ServerWorldsUpdated { id, worlds } => {
-                ServerInstances::set_worlds(&self.data.servers, id, worlds, cx);
-            },
-            MessageToFrontend::ServerStatsUpdated { id, stats } => {
-                ServerInstances::set_stats(&self.data.servers, id, stats, cx);
-            },
-            MessageToFrontend::ServerContentUpdated { id, content_folder, content } => {
-                ServerInstances::set_content(&self.data.servers, id, content_folder, content, cx);
-            },
-            MessageToFrontend::ServerLogUpdated { id, lines } => {
-                self.data.server_logs.update(cx, |logs, cx| {
-                    logs.logs.insert(id, lines);
-                    cx.notify();
-                });
-            },
-            MessageToFrontend::ServerFilesUpdated { id, files } => {
-                self.data.server_files.update(cx, |files_state, cx| {
-                    files_state.files.insert(id, files);
-                    cx.notify();
-                });
-            },
-            MessageToFrontend::ServerFileContent { id: _, path, content, error } => {
-                self.data.server_files.update(cx, |files_state, cx| {
-                    files_state.content = Some(crate::entity::server::ServerFileRead { path, content, error });
-                    cx.notify();
-                });
-            },
-            MessageToFrontend::ServerFileWritten { .. } => {}, // toast already emitted by backend
-
             MessageToFrontend::AddNotification { .. } => {
                 self.with_main_window(message, cx, |_, message, window, cx| {
-                    let MessageToFrontend::AddNotification { notification_type, message } = message else {
+                    let MessageToFrontend::AddNotification {
+                        notification_type,
+                        message,
+                    } = message
+                    else {
                         unreachable!();
                     };
 
@@ -218,7 +253,11 @@ impl Processor {
             MessageToFrontend::MoveInstanceToTop { id } => {
                 InstanceEntries::move_to_top(&self.data.instances, id, cx);
             },
-            MessageToFrontend::MetadataResult { request, result, keep_alive_handle } => {
+            MessageToFrontend::MetadataResult {
+                request,
+                result,
+                keep_alive_handle,
+            } => {
                 FrontendMetadata::set(&self.data.metadata, request, result, keep_alive_handle, cx);
             },
             MessageToFrontend::SkinLibraryUpdated { skin_library } => {
@@ -230,16 +269,20 @@ impl Processor {
                         unreachable!();
                     };
 
-                    if let Some(root) = window.root::<Root>().flatten() {
-                        if let Ok(launcher_root) = root.read(cx).view().clone().downcast::<LauncherRoot>() {
-                            launcher_root.update(cx, |launcher_root, cx| {
-                                launcher_root.ui.update(cx, |ui, cx| {
-                                    ui.update = Some(update);
-                                    cx.notify();
-                                });
-                            });
-                        }
-                    }
+                    update_prompt::set_pending_update(PendingUpdate::Available(update), window, cx);
+                });
+            },
+            MessageToFrontend::UpdateInstalled { .. } => {
+                self.with_main_window(message, cx, |processor, message, window, cx| {
+                    let MessageToFrontend::UpdateInstalled { version, relaunch } = message else {
+                        unreachable!();
+                    };
+
+                    let restart = PendingRestart {
+                        relaunch: relaunch.into(),
+                        version: Some(version),
+                    };
+                    update_prompt::update_installed(restart, &processor.data, window, cx);
                 });
             },
             MessageToFrontend::ManualCurseforgeDownloadsRequired { request: _ } => {
@@ -250,13 +293,13 @@ impl Processor {
                 });
             },
             MessageToFrontend::OpenOrFocusMainWindow => {
-                self.quit_coordinator.set_can_quit(false);
-
                 if let Some(handle) = self.main_window_handle {
                     let res = handle.update(cx, |_, window, _| {
                         window.activate_window();
                     });
                     if res.is_ok() {
+                        crate::sync_quit_state(&self.quit_coordinator, &self.main_window_hidden, cx);
+                        self.offer_restart_if_replaced(cx);
                         return;
                     }
                 }
@@ -264,7 +307,65 @@ impl Processor {
                 self.main_window_handle = Some(crate::open_main_window(&self.data, cx));
                 self.main_window_hidden.store(false, std::sync::atomic::Ordering::SeqCst);
                 self.process_messages_waiting_for_window(cx);
-            }
+
+                crate::sync_quit_state(&self.quit_coordinator, &self.main_window_hidden, cx);
+                self.offer_restart_if_replaced(cx);
+            },
+            MessageToFrontend::OpenUrl { url } => {
+                cx.open_url(&url);
+            },
+            MessageToFrontend::RevealInstalledContent { .. } => {
+                self.with_main_window(message, cx, |this, message, window, cx| {
+                    let MessageToFrontend::RevealInstalledContent {
+                        id,
+                        content_folder,
+                        filenames,
+                    } = message
+                    else {
+                        unreachable!();
+                    };
+
+                    crate::component::file_drop::set_pending_reveal(id, content_folder, filenames, cx);
+
+                    let Some(entry) = this.data.instances.read(cx).entries.get(&id).cloned() else {
+                        return;
+                    };
+                    let (name, is_server) = {
+                        let entry = entry.read(cx);
+                        (entry.name.clone(), entry.configuration.server.is_some())
+                    };
+
+                    if is_server {
+                        let target_page = crate::ui::PageType::ServerPage { name };
+                        if crate::interface_config::InterfaceConfig::get(cx).main_page != target_page {
+                            crate::root::switch_page(target_page, &[crate::ui::PageType::Servers], window, cx);
+                        }
+                    } else {
+                        let subpage = match content_folder {
+                            bridge::instance::ContentFolder::Mods | bridge::instance::ContentFolder::Plugins => {
+                                crate::pages::instance::instance_page::InstanceSubpageType::Mods
+                            },
+                            bridge::instance::ContentFolder::ResourcePacks => {
+                                crate::pages::instance::instance_page::InstanceSubpageType::ResourcePacks
+                            },
+                            bridge::instance::ContentFolder::Shaders => {
+                                crate::pages::instance::instance_page::InstanceSubpageType::Shaders
+                            },
+                            bridge::instance::ContentFolder::Datapacks => {
+                                crate::pages::instance::instance_page::InstanceSubpageType::Datapacks
+                            },
+                        };
+                        crate::interface_config::InterfaceConfig::get_mut(cx).instance_subpage = subpage;
+
+                        let target_page = crate::ui::PageType::InstancePage { name };
+                        if crate::interface_config::InterfaceConfig::get(cx).main_page != target_page {
+                            crate::root::switch_page(target_page, &[crate::ui::PageType::Instances], window, cx);
+                        }
+                    }
+
+                    window.refresh();
+                });
+            },
         }
     }
 }

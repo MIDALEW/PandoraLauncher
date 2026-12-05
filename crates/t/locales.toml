@@ -1067,6 +1067,36 @@ sv = "Klient och Server"
 ru = "Клиент или сервер"
 fr = "Client ou serveur"
 it = "Client o Server"
+[modrinth.environment.client_or_server_prefers_both]
+en = "Client or server (prefers both)"
+tr = "İstemci veya sunucu (ikisi tercih edilir)"
+pl = "Klient lub serwer (najlepiej oba)"
+de = "Client oder Server (am besten beides)"
+hu = "Kliens vagy szerver (mindkettő előnyös)"
+sv = "Klient eller Server (helst båda)"
+ru = "Клиент или сервер (лучше оба)"
+fr = "Client ou serveur (les deux préférables)"
+it = "Client o server (preferibilmente entrambi)"
+[modrinth.environment.dedicated_server_only]
+en = "Dedicated server only"
+tr = "Yalnızca özel sunucu"
+pl = "Tylko serwer dedykowany"
+de = "Nur dedizierter Server"
+hu = "Csak dedikált szerver"
+sv = "Endast dedikerad server"
+ru = "Только выделенный сервер"
+fr = "Serveur dédié uniquement"
+it = "Solo server dedicato"
+[modrinth.environment.singleplayer_only]
+en = "Singleplayer only"
+tr = "Yalnızca tek oyunculu"
+pl = "Tylko singleplayer"
+de = "Nur Einzelspieler"
+hu = "Csak egyjátékos mód"
+sv = "Endast Enspelarläge"
+ru = "Только одиночная игра"
+fr = "Solo uniquement"
+it = "Solo giocatore singolo"
 [modrinth.environment.unknown_environment]
 en = "Unknown environment"
 tr = "Bilinmeyen ortam"
@@ -1304,6 +1334,18 @@ sv = "Ångra"
 ru = "Отмена"
 fr = "Annuler"
 it = "Annulla"
+[common.save]
+en = "Save"
+[common.rename]
+en = "Rename"
+tr = "Yeniden adlandır"
+pl = "Zmień nazwę"
+de = "Umbenennen"
+hu = "Átnevezés"
+sv = "Byt namn"
+ru = "Переименовать"
+fr = "Renommer"
+it = "Rinomina"
 [common.reset]
 en = "Reset"
 tr = "Sıfırla"
@@ -1323,6 +1365,13 @@ hu = "Ikon"
 sv = "Ikon"
 ru = "Значок"
 fr = "Icône"
+
+[common.custom]
+en = "Custom"
+de = "Benutzerdefiniert"
+hu = "Egyedi"
+sv = "Specialgjord"
+
 it = "Icona"
 [common.custom_icon]
 en = "Custom icon"
@@ -1575,6 +1624,60 @@ sv = "Senare"
 ru = "Позже"
 fr = "Plus tard"
 it = "Più tardi"
+[system.update.restart.title]
+en = "Restart Pandora?"
+[system.update.restart.button]
+en = "Restart to Update"
+[system.update.restart.now]
+en = "Restart Now"
+[system.update.restart.installed]
+en = "Pandora ${ver: &str} is installed. Restart the launcher to start using it."
+[system.update.restart.replaced]
+en = "Pandora was updated while it was running. Restart the launcher to start using the new version."
+[system.update.restart.error]
+en = "Unable to restart Pandora: ${err: std::io::Error}"
+[system.update.close_and_update]
+en = "Close Them and Update"
+[system.update.close_and_restart]
+en = "Close Them and Restart"
+[system.update.force_close]
+en = "Force Close"
+[system.update.running.update]
+en = "Updating restarts Pandora, so these are closed first:"
+[system.update.running.restart]
+en = "Restarting Pandora closes these first:"
+[system.update.running.waiting]
+en = "Waiting for these to close…"
+[system.update.running.game]
+en = "Game"
+[system.update.running.server]
+en = "Server"
+[system.update.running.launching]
+en = "Launching"
+[system.update.running.running]
+en = "Running"
+[system.update.running.closing]
+en = "Closing…"
+[system.update.changelog.view]
+en = "View Changelog"
+[system.update.changelog.title]
+en = "Changelog"
+[system.update.changelog.loading]
+en = "Loading release notes…"
+[system.update.changelog.error]
+en = "Unable to load the release notes"
+[system.update.changelog.open_github]
+en = "Open on GitHub"
+[system.update.changelog.technical]
+en = "Technical Details"
+[system.update.changelog.back]
+en = "Back"
+[system.update.changelog.new]
+en = "New"
+[system.update.changelog.installed]
+en = "Installed"
+[system.update.changelog.older]
+en = "Show Older Versions"
 [system.update.install_error]
 en = "Unable to install update"
 tr = "Güncelleme yüklenemedi"
@@ -1701,6 +1804,19 @@ it = "Errore durante l'aggiunta dell'account"
 en = "Quickplay"
 tr = "Hızlı Oyna"
 ru = "Быстрая игра"
+
+[quickplay.launch]
+en = "Launch"
+[quickplay.launching]
+en = "Launching"
+[quickplay.stopping]
+en = "Stopping"
+[quickplay.no_instances]
+en = "No instances yet"
+[quickplay.all_instances]
+en = "All instances"
+[quickplay.skin_animation]
+en = "Skin Animation"
 
 [instance.title]
 en = "Instances"
@@ -1955,6 +2071,17 @@ sv = "Visa"
 ru = "Подробнее"
 fr = "Afficher"
 it = "Visualizza"
+[instance.group.ungroup]
+en = "Ungroup"
+[instance.group.delete]
+en = "Delete group"
+[instance.group.delete_dialog.title]
+en = "Delete Group: ${name: &str}"
+[instance.group.delete_dialog.warning]
+en = "This deletes every instance in the group, with all of their worlds and files. It can't be undone."
+[instance.group.delete_dialog.confirm]
+en = "Delete ${num: usize} instances"
+
 [instance.kill]
 en = "Kill"
 tr = "Sonlandır"
@@ -1974,7 +2101,12 @@ hu = "Példány leállítása"
 sv = "Stoppa instansen"
 ru = "Остановить экземпляр"
 fr = "Forcer l'arrêt de l'instance"
-it = "Forza l'arresto dell'istanza"
+
+[instance.duplicate_instance]
+en = "Duplicate this instance"
+de = "Diese Instanz duplizieren"
+hu = "Példány másolása"
+
 [instance.delete]
 en = "Delete this instance"
 tr = "Bu profili sil"
@@ -1995,6 +2127,10 @@ sv = "Skapa en genväg"
 ru = "Создать ярлык"
 fr = "Créer un raccourci"
 it = "Crea collegamento"
+[instance.rename_pending]
+en = "The folder is renamed to match once this instance stops."
+[instance.relocate_while_running]
+en = "Close this instance before moving its folder"
 [instance.folder]
 en = "Instance Folder (click to relocate)"
 tr = "Profil Klasörü (değiştirmek için tıklayın)"
@@ -2024,6 +2160,10 @@ sv = "Skapa Instans"
 ru = "Создать экземпляр"
 fr = "Créer une instance"
 it = "Crea istanza"
+[instance.create.new]
+en = "New"
+[instance.create.import_hint]
+en = "Bring in a modpack file (.mrpack or CurseForge .zip), or instances from another launcher."
 [instance.name]
 en = "Name"
 tr = "Ad"
@@ -2189,6 +2329,8 @@ de = "Fehler beim Duplizieren der Instanz"
 hu = "Hiba a példány duplikálása közben"
 ru = "Не удалось создать дубликат экземпляра"
 it = "Errore durante la duplicazione dell'istanza"
+[instance.duplicate.version_hint]
+en = "The copy moves to Minecraft ${version: &str}, with its mods, resource packs and shaders swapped for ${version: &str} builds. Mods without one are turned off in the copy. The original instance isn't changed."
 [instance.export.action]
 en = "Export"
 tr = "Dışa Aktar"
@@ -2536,6 +2678,18 @@ sv = "Välj JVM programfil"
 ru = "Выбрать исполняемый файл JVM"
 fr = "Sélectionner le fichier binaire JVM"
 it = "Seleziona il binario JVM"
+[instance.java_runtime]
+en = "Override Java Runtime"
+[instance.java_runtime_desc]
+en = "Run on one of Minecraft's own Java runtimes instead of the one this version asks for. The runtime is downloaded on first use."
+[instance.skip_integrity_checks]
+en = "Skip Integrity Checks"
+[instance.skip_integrity_checks_desc]
+en = "Launch faster by using the game files already downloaded as they are, instead of checking every one of them. Missing files are still downloaded."
+[server.settings.java_runtime]
+en = "Override Java Runtime"
+[server.settings.java_runtime_desc]
+en = "Run on one of Minecraft's own Java runtimes instead of the one this version asks for. The runtime is downloaded on first use."
 [instance.glfw_lib]
 en = "Use System GLFW"
 tr = "Sistem GLFW'sini Kullan"
@@ -2728,6 +2882,8 @@ sv = "Föra att konfirmera, skriv '${name: &str}' i lådan under"
 ru = "Для подтверждения введите \"${name: &str}\" в поле ниже"
 fr = "Pour confirmer, saisissez '${name: &str}' dans le champ ci-dessous"
 it = "Per confermare, digita '${name: &str}' nella casella qui sotto"
+[instance.delete_dialog.running]
+en = "'${name: &str}' is running. It's closed first, then deleted."
 [instance.delete_dialog.warning]
 en = "This will permanently delete the '${name: &str}' instance and associated saves, resourcepacks, mods, configuration files, and more. These files will not be recoverable"
 tr = "'${name: &str}' profili ile ilişkili kayıtlar, kaynak paketleri, modlar, yapılandırma dosyaları ve diğer veriler kalıcı olarak silinecektir. Bu dosyalar kurtarılamaz"
@@ -2900,6 +3056,18 @@ sv = "Resurspacket"
 ru = "Наборы ресурсов"
 fr = "Packs de ressources"
 it = "Pacchetti di risorse"
+[instance.content.datapacks]
+en = "Datapacks"
+[instance.content.datapacks.add_to_world]
+en = "Add to world"
+[instance.content.datapacks.no_worlds]
+en = "No worlds yet. Datapacks added here can be dropped onto the Data Packs screen when creating one."
+[instance.content.datapacks.hint]
+en = "Minecraft only loads datapacks from inside a world. Use Add to world on a datapack, or drop it onto the Data Packs screen when creating a new world."
+[instance.content.datapacks.added]
+en = "Added ${name: &str} to ${world: &str}"
+[instance.content.datapacks.server_hint]
+en = "Datapacks in the server's world load the next time it starts."
 [instance.content.shaders]
 en = "Shaders"
 tr = "Shader'lar"
@@ -2930,6 +3098,16 @@ sv = "Mod-version"
 ru = "Версия мода"
 fr = "Version du mod"
 it = "Versione della mod"
+[instance.content.version.plugin]
+en = "Plugin Version"
+tr = "Eklenti Sürümü"
+pl = "Wersja pluginu"
+de = "Plugin-Version"
+hu = "Bővítmény verzió"
+sv = "Plugin-version"
+ru = "Версия плагина"
+fr = "Version du plugin"
+it = "Versione del plugin"
 [instance.content.version.modpack]
 en = "Modpack Version"
 tr = "Mod Paketi Sürümü"
@@ -2978,6 +3156,16 @@ hu = "Modok keresése..."
 sv = "Sök Mods..."
 ru = "Поиск модов..."
 fr = "Rechercher des mods..."
+[instance.content.search.plugin]
+en = "Search plugins..."
+tr = "Eklenti ara..."
+pl = "Szukaj pluginów..."
+de = "Suche Plugins..."
+hu = "Bővítmények keresése..."
+sv = "Sök plugins..."
+ru = "Поиск плагинов..."
+fr = "Rechercher des plugins..."
+it = "Cerca plugin..."
 [instance.content.search.modpack]
 en = "Search modpacks..."
 tr = "Mod paketi ara..."
@@ -3017,6 +3205,17 @@ hu = "Hiba a ${service: &str} lekérése közben"
 sv = "Fel vid hämtning från ${service: &str}"
 ru = "Ошибка запроса к ${service: &str}"
 fr = "Erreur lors de la requête vers ${service: &str}"
+
+[instance.content.search.file]
+en = "Search..."
+de = "Suche..."
+hu = "Keresés..."
+sv = "Sök..."
+[instance.content.requesting_from_modrinth_error]
+en = "Error requesting from Modrinth"
+de = "Fehler beim Abrufen von Modrinth"
+hu = "Hiba a Modrinth lekérése közben"
+sv = "Fel vid hämtning från Modrinth"
 it = "Errore durante la richiesta da ${service: &str}"
 [instance.content.unnamed]
 en = "Unnamed"
@@ -3048,6 +3247,74 @@ sv = "av ${name: &str}"
 ru = "от ${name: &str}"
 fr = "par ${name: &str}"
 it = "di ${name: &str}"
+[instance.content.disclosures]
+en = "Content disclosures"
+[instance.content.disclosures.advertisements]
+en = "Contains advertising"
+[instance.content.disclosures.paid_features]
+en = "Contains paid features"
+[instance.content.disclosures.telemetry]
+en = "Contains telemetry"
+[instance.content.disclosures.telemetry.opt_in]
+en = "opt-in"
+[instance.content.disclosures.telemetry.opt_out]
+en = "opt-out"
+[instance.content.disclosures.telemetry.always_active]
+en = "always active"
+[instance.content.disclosures.ai_content]
+en = "Contains AI-generated content"
+[instance.content.disclosures.ai_content.code]
+en = "code"
+[instance.content.disclosures.ai_content.assets]
+en = "assets"
+[instance.content.disclosures.ai_content.text]
+en = "text"
+[instance.content.disclosures.ai_functionality]
+en = "Relies on generative AI"
+[instance.content.disclosures.epilepsy_triggers]
+en = "Photosensitivity warning"
+[instance.content.disclosures.system_interactions]
+en = "Interacts with your system outside the game"
+[instance.content.disclosures.derivative_work]
+en = "Based on another work"
+[instance.content.disclosures.archived]
+en = "Archived"
+[instance.content.drop.anywhere]
+en = "Install into an existing or fresh instance or server"
+[instance.content.drop.into]
+en = "Install into '${name: &str}'"
+[instance.content.drop.replace]
+en = "Replace '${file: &str}' in '${name: &str}'"
+[instance.content.drop.title]
+en = "Install file"
+[instance.content.drop.server_entry]
+en = "${name: &str} (server)"
+[instance.content.drop.new_instance]
+en = "New instance…"
+[instance.content.drop.new_server]
+en = "New server…"
+[instance.content.drop.install_into]
+en = "Install into"
+[instance.content.drop.which_project]
+en = "Neither Modrinth nor CurseForge has this exact file. If you know which project it's from, add it to get its icon and updates (optional)."
+[instance.content.drop.files]
+en = "${count: usize} files"
+[instance.content.drop.reading]
+en = "Reading ${name: &str}…"
+[instance.content.drop.unknown_project]
+en = "Not on Modrinth or CurseForge"
+[instance.content.drop.project_placeholder]
+en = "Search by name, link, or project ID…"
+[instance.content.drop.searching]
+en = "Searching…"
+[instance.content.drop.no_results]
+en = "No matching projects found"
+[instance.content.set_project]
+en = "Set project…"
+[instance.content.set_project.title]
+en = "Set project for ${name: &str}"
+[instance.content.set_project.description]
+en = "Link this file to the Modrinth or CurseForge project it came from, so it gets the project's icon, update checks and version picker."
 [instance.content.no_description]
 en = "No Description"
 tr = "Açıklama Yok"
@@ -3251,6 +3518,10 @@ sv = "Fel vid laddning av projektversioner från Modrinth: ${err: &str}"
 ru = "Ошибка загрузки версий проекта с Modrinth: ${err: &str}"
 fr = "Erreur lors du chargement des versions du projet depuis Modrinth : ${err: &str}"
 it = "Errore durante il caricamento delle versioni del progetto da Modrinth: ${err: &str}"
+[instance.content.install.through_bridge]
+en = "${loader: &str} (through ${bridge: &str})"
+[instance.content.install.other_game_version]
+en = "This is made for Minecraft ${selected: &str}, not ${instance: &str}, so it might not work."
 [instance.content.install.label]
 en = "Install"
 tr = "Yükle"
@@ -3470,6 +3741,16 @@ sv = "Skapa en ny instans med detta mod"
 ru = "Создать новый экземпляр с этим модом"
 fr = "Créer une nouvelle instance avec ce mod"
 it = "Crea una nuova istanza con questo mod"
+[instance.content.install.new_instance_with.plugin]
+en = "Create new instance with this plugin"
+tr = "Bu eklentiyle yeni profil oluştur"
+pl = "Utwórz nową instancję z tym pluginem"
+de = "Erstelle eine neue Instanz mit diesem Plugin"
+hu = "Új példány létrehozása ezzel a bővítménnyel"
+sv = "Skapa en ny instans med detta plugin"
+ru = "Создать новый экземпляр с этим плагином"
+fr = "Créer une nouvelle instance avec ce plugin"
+it = "Crea una nuova istanza con questo plugin"
 [instance.content.install.new_instance_with.modpack]
 en = "Create new instance with this modpack"
 tr = "Bu mod paketiyle yeni profil oluştur"
@@ -3590,6 +3871,8 @@ sv = "Välj resurspaket att installera"
 ru = "Выберите ресурспаки для установки"
 fr = "Sélectionnez les packs de ressources à installer"
 it = "Seleziona i pacchetti di risorse da installare"
+[instance.content.install.select_datapacks]
+en = "Select datapacks to install"
 [instance.content.install.select_shaders]
 en = "Select shaders to install"
 tr = "Yüklenecek shader'ları seç"
@@ -3599,6 +3882,31 @@ hu = "Válassz egy telepíteni kívánt shadert"
 sv = "Välj shaders att installera"
 ru = "Выберите шейдеры для установки"
 fr = "Sélectionnez les shaders à installer"
+
+[instance.content.install.datapack.prime.title]
+en = "Create World"
+de = "Welt erstellen"
+hu = "Világ létrehozása"
+[instance.content.install.datapack.prime.message]
+en = "No worlds found. Create a default world to install the datapack?"
+de = "Keine Welten gefunden. Eine Standardwelt erstellen um das Datenpaket zu installieren?"
+hu = "Nem található világ. Létrehozzon egy alapértelmezett világot az adatcsomag telepítéséhez?"
+[instance.content.install.datapack.prime.yes]
+en = "Create & Install"
+de = "Erstellen & Installieren"
+hu = "Létrehozás és telepítés"
+[instance.content.install.datapack.prime.cancel]
+en = "Cancel"
+de = "Abbrechen"
+hu = "Mégse"
+[instance.content.install.datapack.select_world.title]
+en = "Select World"
+de = "Welt auswählen"
+hu = "Világ kiválasztása"
+[instance.content.install.datapack.select_world.prime_for_next]
+en = "Use default for future"
+de = "Standard für zukünftige verwenden"
+hu = "Alapértelmezett használata a jövőben"
 it = "Seleziona gli shader da installare"
 [instance.content.update.label]
 en = "Update"
@@ -3624,6 +3932,8 @@ de = "Aktualisiere alle Ressourcenpakete (${count: usize})"
 hu = "Minden forráscsomag frissítése (${count: usize})"
 ru = "Обновить все ресурспаки (${count: usize})"
 it = "Aggiorna tutti i pacchetti di risorse (${count: usize})"
+[instance.content.update_all_datapacks]
+en = "Update all datapacks (${count: usize})"
 [instance.content.update_all_shaders]
 en = "Update all shaders (${count: usize})"
 tr = "Tüm shader'ları güncelle (${count: usize})"
@@ -3895,6 +4205,8 @@ hu = "Fájlméret"
 ru = "Размер файла"
 fr = "Taille du fichier"
 it = "Dimensione del file"
+[instance.content.sort_key.category]
+en = "Category"
 
 [instance.content.blocked]
 en = "Blocked"
@@ -3959,6 +4271,102 @@ hu = "Bekapcsolt először"
 ru = "Сначала включённые"
 fr = "Activé en premier"
 it = "Attivato per primo"
+[instance.content.version_filter.any]
+en = "Any version"
+[instance.content.version_filter.any_short]
+en = "Any"
+[instance.content.version_filter.instance]
+en = "${version: &str} (this instance)"
+[instance.content.view.prefix]
+en = "View: "
+[instance.content.view.standard]
+en = "Standard"
+[instance.content.view.compact]
+en = "Compact"
+[instance.content.view.show_icons]
+en = "Show icons"
+[instance.content.view.icons_hidden_in_compact]
+en = "Show icons (never in compact rows)"
+[instance.content.label.category]
+en = "Category"
+[instance.content.label.no_category]
+en = "No category"
+[instance.content.label.new_category]
+en = "New category…"
+[instance.content.label.manage_categories]
+en = "Manage categories…"
+[instance.content.label.highlight_color]
+en = "Highlight color"
+[instance.content.label.no_color]
+en = "No highlight"
+[instance.content.label.category_color]
+en = "Use category color"
+[instance.content.label.custom_color]
+en = "Custom color…"
+[instance.content.label.clear]
+en = "Remove category and color"
+[instance.content.label.selected_count]
+en = "${count: usize} selected"
+[instance.content.label.other]
+en = "Other"
+[instance.content.label.color.red]
+en = "Red"
+[instance.content.label.color.orange]
+en = "Orange"
+[instance.content.label.color.yellow]
+en = "Yellow"
+[instance.content.label.color.green]
+en = "Green"
+[instance.content.label.color.teal]
+en = "Teal"
+[instance.content.label.color.blue]
+en = "Blue"
+[instance.content.label.color.purple]
+en = "Purple"
+[instance.content.label.color.pink]
+en = "Pink"
+[instance.content.label.color.gray]
+en = "Gray"
+[instance.content.label.color_dialog.hex]
+en = "HEX color"
+[instance.content.label.color_dialog.invalid]
+en = "Enter a color like #3b82f6 or #38f"
+[instance.content.label.color_dialog.preview]
+en = "Preview"
+[instance.content.label.color_dialog.remove]
+en = "Remove color"
+[instance.content.label.color_dialog.apply]
+en = "Apply"
+[instance.content.label.manage.description]
+en = "Categories are shared by every instance and server. A category's color tints the rows in it, unless a row has a highlight color of its own."
+[instance.content.label.manage.empty]
+en = "There are no categories. Add one, or restore the defaults."
+[instance.content.label.manage.add]
+en = "Add category"
+[instance.content.label.manage.restore_defaults]
+en = "Restore defaults"
+[instance.content.label.manage.set_color]
+en = "Change color"
+[instance.content.label.manage.delete]
+en = "Delete category"
+[instance.content.label.manage.done]
+en = "Done"
+[instance.content.label.manage.color_title]
+en = "Color for ${category: &str}"
+[instance.content.label.manage.new_title]
+en = "New category"
+[instance.content.label.manage.name]
+en = "Name"
+[instance.content.label.manage.name_placeholder]
+en = "Quality of life"
+[instance.content.label.manage.color]
+en = "Color"
+[instance.content.label.manage.create]
+en = "Create"
+[instance.content.label.manage.empty_name]
+en = "Give the category a name"
+[instance.content.label.manage.duplicate]
+en = "There is already a category called ${name: &str}"
 [instance.content.install.file_invalid_sha1]
 en = "File ${filename: &str} has invalid sha1: ${sha1: &str}"
 tr = "${filename: &str} dosyasının SHA-1 özeti geçersiz: ${sha1: &str}"
@@ -4343,6 +4751,64 @@ ru = "Синхронизировать папку Litematic (schematic)"
 fr = "Synchroniser le dossier Litematic (schémas)"
 it = "Sincronizza la cartella Litematic (schematic)"
 
+[settings.content_labels]
+en = "Content Labels"
+[settings.content_labels.global]
+en = "Global categories and colors"
+[settings.content_labels.description]
+en = "Assign categories and highlight colors to mods, plugins, resource packs and shaders across all instances and servers, including future installs. Changes made inside an instance or server stay local and take priority."
+[settings.content_labels.search]
+en = "Search installed content or saved assignments…"
+[settings.content_labels.fallback_hint]
+en = "Project and mod IDs match across versions. Manual files without an ID match by name or exact filename."
+[settings.content_labels.empty]
+en = "No matching content. Installed content appears here as it loads."
+[settings.content_labels.edit]
+en = "Edit"
+[settings.content_labels.remove]
+en = "Remove global assignment"
+[settings.content_labels.local_hint]
+en = "Changes apply only to this instance or server"
+[settings.content_labels.use_global]
+en = "Use global defaults"
+[settings.content_labels.name]
+en = "Name"
+[settings.content_labels.filename]
+en = "Filename"
+
+[settings.servers]
+en = "Servers"
+[settings.servers.new_servers]
+en = "New Servers"
+[settings.servers.new_servers.players]
+en = "Default players"
+[settings.servers.new_servers.players_desc]
+en = "Opped and whitelisted on every server you create from now on. Servers that already exist are left as they are."
+[settings.servers.new_servers.name_placeholder]
+en = "Player name, or several separated by commas"
+[settings.servers.new_servers.add]
+en = "Add"
+[settings.servers.new_servers.add_account]
+en = "Add from accounts"
+[settings.servers.new_servers.all_accounts]
+en = "All accounts"
+[settings.servers.new_servers.no_accounts]
+en = "No accounts in the account switcher"
+[settings.servers.new_servers.account]
+en = "Account"
+[settings.servers.new_servers.operator]
+en = "Operator"
+[settings.servers.new_servers.whitelisted]
+en = "Whitelisted"
+[settings.servers.new_servers.remove]
+en = "Remove"
+[settings.servers.new_servers.empty]
+en = "No default players yet. Type a name, or add one of your accounts."
+[settings.servers.new_servers.enable_whitelist]
+en = "Whitelist on by default"
+[settings.servers.new_servers.enable_whitelist_desc]
+en = "Whether new servers start with the whitelist on, so only whitelisted players can join. Applied to every new server either way, since newer Minecraft versions (26.x) otherwise turn it on by themselves. Existing servers can be changed in their Properties tab."
+
 [settings.title]
 en = "Settings"
 tr = "Ayarlar"
@@ -4358,6 +4824,20 @@ en = "Loading settings..."
 tr = "Ayarlar yükleniyor..."
 ru = "Загрузка настроек..."
 hu = "Beállítások betöltése..."
+[settings.back]
+en = "Back"
+de = "Zurück"
+fr = "Retour"
+it = "Indietro"
+pl = "Wstecz"
+ru = "Назад"
+tr = "Geri"
+hu = "Vissza"
+sv = "Tillbaka"
+[settings.back_desc]
+en = "Back to where you were before opening settings"
+[settings.close_window]
+en = "Close the settings window"
 
 [settings.general]
 en = "General"
@@ -4397,12 +4877,12 @@ tr = "Onayı atlamak için Shift tuşunu basılı tutarak mod silme düğmesine 
 ru = "Удерживайте Shift при удалении мода, чтобы пропустить подтверждение"
 hu = "Shift+Katt a mod törlése gombra, hogy átlépd a megerősítést"
 [settings.general.general.quick_delete_instance]
-en = "Quick delete instance"
+en = "Quick delete instances and servers"
 tr = "Profili hızlı sil"
 ru = "Быстрое удаление экземпляра"
 hu = "Példány gyors törlése"
 [settings.general.general.quick_delete_instance_desc]
-en = "Shift+Click the delete instance button to skip the confirmation"
+en = "Shift+Click the delete instance/server button to skip the confirmation"
 tr = "Onayı atlamak için Shift tuşunu basılı tutarak profil silme düğmesine tıklayın"
 ru = "Удерживайте Shift при удалении экземпляра, чтобы пропустить подтверждение"
 hu = "Shift+Katt a példány törlése gombra, hogy átlépd a megerősítést"
@@ -4416,6 +4896,17 @@ en = "When a file has been downloaded and verified, Pandora closes the CurseForg
 tr = "Bir dosya indirilip doğrulandığında Pandora, açtığı CurseForge indirme sekmesini kapatır. Yalnızca Chromium tabanlı tarayıcılarda (Chrome, Edge, Brave) çalışır."
 ru = "После загрузки и проверки файла Pandora закрывает открытую вкладку загрузки CurseForge. Работает только в браузерах на основе Chromium (Chrome, Edge, Brave)."
 hu = "Amikor egy fájl letöltődött és ellenőrizve lett, a Pandora bezárja a megnyitott CurseForge letöltési fület. Csak Chromium alapú böngészőkben működik (Chrome, Edge, Brave)."
+[settings.general.general.quick_delete_skins]
+en = "Quick delete skins"
+[settings.general.general.quick_delete_skins_desc]
+en = "Shift+Click the delete skin button to skip the confirmation"
+de = "Shift+Klick um Skin-Löschungsbestätigung zu überspringen"
+hu = "Shift+Katt a skin törlésének megerősítésének az átlépéséhez"
+[settings.general.general.allow_modify_while_running]
+en = "Allow modifying mods while instance is running"
+de = "Erlaube Änderungen an Mods während die Instanz läuft"
+[settings.general.general.allow_modify_while_running_desc]
+en = "Allow adding, removing and toggling mods while the instance is running"
 [settings.general.general.live_game_output_display]
 en = "Live game output display"
 tr = "Canlı oyun çıktısı görünümü"
@@ -4463,6 +4954,26 @@ de = "Normalerweise ist der Mods-Ordner während das Spiel läuft gesperrt und �
 hu = "Normálisan a játék futása alatt a modok mappája zárolva van, és a benne végzett változtatások visszavonásra kerülnek, amikor a játék leáll. Kapcsold be ezt, ha a modokat futás közben szeretnéd telepíteni, törölni vagy frissíteni"
 ru = "Обычно папка модов заблокирована во время работы игры, и любые изменения в ней отменяются после остановки игры. Включите эту опцию, чтобы устанавливать, удалять и обновлять моды во время работы игры"
 it = "Normalmente la cartella dei mod è bloccata mentre il gioco è in esecuzione e le modifiche vengono annullate quando il gioco viene fermato. Attiva questa opzione per installare, eliminare e aggiornare le mod mentre il gioco è in esecuzione"
+[settings.general.general.reuse_game_output_window]
+en = "Reuse game output window"
+tr = "Oyun çıktısı penceresini yeniden kullan"
+de = "Spiel-Ausgabefenster wiederverwenden"
+hu = "Játék kimeneti ablak újrahasznosítása"
+ru = "Повторно использовать окно вывода игры"
+it = "Riutilizza la finestra di output del gioco"
+[settings.general.general.reuse_game_output_window_desc]
+en = "Reuse the same game output window if it hasn't been closed yet, instead of opening a new one"
+tr = "Henüz kapatılmamışsa aynı oyun çıktısı penceresini yeniden kullan, yerine yenisini açmak yerine"
+de = "Dasselbe Spiel-Ausgabefenster wiederverwenden, wenn es noch nicht geschlossen wurde, anstatt ein neues zu öffnen"
+hu = "Ha még nem zárta be, akkor ugyanazt a játék kimeneti ablakot újrafelhasználni, ahelyett, hogy újat nyisson meg"
+ru = "Использовать то же окно вывода игры, если оно еще не закрыто, вместо открытия нового"
+it = "Riutilizza la stessa finestra di output del gioco se non è stata ancora chiusa, invece di aprirne una nuova"
+
+[settings.general.general.show_quickplay_page]
+en = "Show quickplay page"
+
+[settings.general.general.show_quickplay_page_desc]
+en = "Show the quickplay page in the sidebar"
 
 [settings.general.privacy]
 en = "Privacy"
@@ -4615,6 +5126,10 @@ sv = "Använd operativsystemets titlebar"
 ru = "Использовать системный заголовок окна"
 fr = "Utiliser la barre de titre du système d'exploitation"
 it = "Usa la barra del titolo del sistema operativo"
+[settings.appearance.window.settings_separate_window]
+en = "Open settings in a separate window"
+[settings.appearance.window.settings_separate_window_desc]
+en = "When off, settings open inside the main launcher window"
 [settings.appearance.window.use_os_titlebar_desc]
 en = "Use the default operating system titlebar instead of the custom titlebar (requires restart!)"
 tr = "Özel başlık çubuğu yerine işletim sisteminin varsayılan başlık çubuğunu kullan (yeniden başlatma gerekir!)"
@@ -4645,16 +5160,77 @@ en = "Close all other windows when the main Pandora Launcher window is closed"
 tr = "Ana Pandora Launcher penceresi kapatıldığında diğer tüm pencereleri kapat"
 ru = "Закрывать все остальные окна при закрытии главного окна Pandora Launcher"
 hu = "Minden másik ablak bezárása a fő Pandora Launcher ablak bezárásakor"
+[settings.appearance.window.open_game_output]
+en = "Open game output on launch"
+de = "Öffne Spielausgabe beim Start"
+hu = "Játéknapló megnyitása a játék indításakor"
+sv = "Öppna spelutdata vid spelstart"
+[settings.appearance.window.open_game_output_desc]
+en = "Open the game output window automatically when an instance is launched"
 [settings.appearance.sidebar]
 en = "Sidebar"
 [settings.appearance.sidebar.show_sidebar_icons]
 en = "Show sidebar icons"
 [settings.appearance.sidebar.show_sidebar_icons_desc]
 en = "Show icons on the sidebar next to the text"
-[settings.appearance.sidebar.show_quickplay_page]
-en = "Show quickplay page"
-[settings.appearance.sidebar.show_quickplay_page_desc]
-en = "Show the quickplay page in the sidebar"
+[settings.appearance.background]
+en = "Background"
+[settings.appearance.background.animated]
+en = "Animations"
+[settings.appearance.background.animated_desc]
+en = "Animate the background behind the quickplay page"
+[settings.appearance.background.skin_animation]
+en = "Skin animation"
+[settings.appearance.background.skin_animation_desc]
+en = "Let your skin breathe, sway and look around on the quickplay page"
+[settings.appearance.background.snow]
+en = "Snow effect"
+[settings.appearance.background.snow_desc]
+en = "Snow falls over the whole launcher, and keeps falling while it's in the background"
+[settings.appearance.background.quality]
+en = "Quality"
+[settings.appearance.background.quality_desc]
+en = "Lower quality draws less and redraws less often, using less CPU"
+[settings.appearance.background.quality_low]
+en = "Low"
+[settings.appearance.background.quality_high]
+en = "High"
+[settings.appearance.background.effect]
+en = "Effect"
+[settings.appearance.background.effect_desc]
+en = "Choose a background effect for the quickplay page"
+[settings.appearance.background.effects.matrix_rain]
+en = "Matrix Rain"
+[settings.appearance.background.effects.enchantment_table]
+en = "Enchantment Table"
+[settings.appearance.background.effects.nebula_waves]
+en = "Nebula Waves"
+[settings.appearance.background.effects.nebula_particles]
+en = "Nebula Particles"
+[settings.appearance.background.effects.nebula_grid]
+en = "Nebula Grid"
+[settings.appearance.background.effects.nebula_voxels]
+en = "Nebula Voxels"
+[settings.appearance.background.effects.nebula_lightning]
+en = "Nebula Lightning"
+[settings.appearance.background.effects.liquid_chrome]
+en = "Liquid Chrome"
+[settings.appearance.background.effects.retro_grid]
+en = "Retro Grid"
+[settings.appearance.background.effects.plain_color]
+en = "Plain Color"
+[settings.appearance.background.custom]
+en = "Custom background"
+[settings.appearance.background.custom_desc]
+en = "Show an image behind the quickplay page in place of the effect's backdrop"
+[settings.appearance.background.select_file]
+en = "Select File"
+[settings.appearance.background.select_prompt]
+en = "Select a background image"
+[settings.appearance.background.remove]
+en = "Remove"
+[settings.appearance.background.unsupported]
+en = "Only PNG, JPEG, GIF, WebP and BMP images can be used as a background"
 
 [settings.java]
 en = "Java"
@@ -4690,6 +5266,41 @@ en = "JVM Binary"
 en = "Path to the default Java executable"
 [settings.java.defaults.select_jvm_binary]
 en = "Select JVM Binary"
+[settings.java.defaults.enable_java_runtime]
+en = "Default Java Runtime"
+[settings.java.defaults.enable_java_runtime_desc]
+en = "Run every instance on one of Minecraft's own Java runtimes"
+[settings.java.defaults.java_runtime]
+en = "Java Runtime"
+[settings.java.defaults.java_runtime_desc]
+en = "Which of Minecraft's Java runtimes to use, instead of the one the version asks for"
+[settings.java.runtime]
+en = "Java Runtime"
+[settings.java.runtime.use_version_default]
+en = "Use the version's default"
+[settings.java.runtime.downloaded]
+en = "downloaded"
+[settings.java.runtime.loading]
+en = "Loading runtimes"
+
+[game_output]
+en = "Game Output"
+[game_output.clear]
+en = "Clear"
+[game_output.open_logs]
+en = "Open"
+[game_output.kill]
+en = "Kill"
+[game_output.copy_log]
+en = "Copy"
+[game_output.copied]
+en = "Log copied to the clipboard"
+[game_output.copied_short]
+en = "Copied"
+[game_output.menu.copy]
+en = "Copy"
+[game_output.menu.select_all]
+en = "Select All"
 
 [settings.network]
 en = "Network"
@@ -4882,7 +5493,9 @@ pl = "Wybierz konto, aby wyświetlić/edytować skiny"
 de = "Wähle einen Account aus, um Skins anzuschauen oder zu bearbeiten"
 hu = "Válassz egy fiókot a kinézetek megnézéséhez/szerkesztéséhez"
 ru = "Выберите учётную запись для просмотра/изменения скинов"
-fr = "Sélectionnez un compte pour afficher/modifier les skins"
+fr = "Sélectionnez un compte pour afficher/modifier les skin"
+[skins.optifine_editor]
+en = "OptiFine Cape Editor"
 it = "Seleziona un account per visualizzare/modificare le skin"
 [skins.player_model.classic]
 en = "Classic"
@@ -5084,6 +5697,10 @@ de = "Modrinth Pack (.mrpack) importieren"
 hu = "Modrinth csomag importálása (.mrpack)"
 ru = "Импорт сборки Modrinth (.mrpack)"
 fr = "Importer un pack Modrinth (.mrpack)"
+[import.from.exported]
+en = "Import from Exported File (.mrpack / .zip)"
+[import.from.exported.select]
+en = "Select exported modpack (Modrinth .mrpack or CurseForge .zip)"
 it = "Importa pacchetto Modrinth (.mrpack)"
 [import.from.modrinth.select]
 en = "Select Modrinth Pack"
@@ -5968,3 +6585,393 @@ ru = "Экземпляр"
 fr = "Instance"
 it = "Istanza"
 tr = "Örnek"
+
+[server.plugins_datapacks]
+en = "Plugins / Datapacks"
+[server.mods_datapacks]
+en = "Mods / Datapacks"
+[server.plugins]
+en = "Plugins"
+[server.select_plugins]
+en = "Select plugins to install"
+[server.update_all_plugins]
+en = "Update all plugins (${count: usize})"
+[server.build]
+en = "build"
+[server.loader]
+en = "loader"
+
+[server.lists]
+en = "Server Lists"
+[server.lists.banned_players]
+en = "Bans"
+[server.lists.banned_ips]
+en = "IP Bans"
+[server.lists.whitelist]
+en = "Whitelist"
+[server.lists.operators]
+en = "Operators"
+[server.lists.user_cache]
+en = "User Cache"
+[server.lists.display.head_2d]
+en = "Show thumbnails"
+[server.lists.display.thumbnail]
+en = "Show heads"
+[server.lists.search]
+en = "Search..."
+[server.lists.raw]
+en = "Raw File"
+[server.lists.formatted]
+en = "Formatted"
+[server.lists.add_ban]
+en = "Ban Player"
+[server.lists.add_whitelist]
+en = "Add Player"
+[server.lists.add_operator]
+en = "Add Operator"
+[server.lists.add_ip]
+en = "Ban Address"
+[server.lists.unban]
+en = "Unban"
+[server.lists.remove]
+en = "Remove"
+[server.lists.empty_title]
+en = "Nothing here yet"
+[server.lists.empty_bans]
+en = "No bans yet"
+[server.lists.empty_ips]
+en = "No banned addresses"
+[server.lists.empty_whitelist]
+en = "Nobody is whitelisted"
+[server.lists.empty_operators]
+en = "No operators yet"
+[server.lists.empty_user_cache]
+en = "No players seen yet"
+[server.lists.empty_bans_body]
+en = "Anyone can play on the server right now. Banning someone keeps them off without having to start it."
+[server.lists.empty_ips_body]
+en = "Blocked addresses cannot connect, whoever they are signed in as."
+[server.lists.empty_whitelist_body]
+en = "With nobody here, anyone can play on the server. Add names to restrict it to them."
+[server.lists.empty_operators_body]
+en = "Operators can run commands on the server, so they are worth adding carefully."
+[server.lists.empty_user_cache_body]
+en = "The server writes this itself as players join. Nothing to show until someone does."
+[server.lists.empty_read_only]
+en = "The server writes this itself as players join, so it is shown rather than edited"
+[server.lists.no_match]
+en = "Nothing matches that"
+[server.lists.read_only]
+en = "Shown, not edited"
+[server.lists.save_raw]
+en = "Save File"
+[server.lists.dialog.title_ban]
+en = "Ban Players"
+[server.lists.dialog.title_whitelist]
+en = "Whitelist Players"
+[server.lists.dialog.title_operator]
+en = "Add Operators"
+[server.lists.dialog.title_ip]
+en = "Ban Addresses"
+[server.lists.dialog.name_placeholder]
+en = "Player name"
+[server.lists.dialog.reason]
+en = "Reason"
+[server.lists.dialog.reason_placeholder]
+en = "Why they are being banned"
+[server.lists.dialog.confirm_ban]
+en = "Ban"
+[server.lists.dialog.confirm_whitelist]
+en = "Add"
+[server.lists.dialog.confirm_operator]
+en = "Add"
+[server.lists.dialog.confirm_ip]
+en = "Ban"
+[server.column.platform]
+en = "Platform"
+[server.column.version]
+en = "Version"
+[server.column.status]
+en = "Status"
+[server.status.online]
+en = "Online"
+[server.status.offline]
+en = "Offline"
+[server.status.starting]
+en = "Starting"
+[server.status.stopping]
+en = "Stopping"
+
+[server.action.start]
+en = "Start"
+[server.action.stop]
+en = "Stop"
+[server.action.restart]
+en = "Restart"
+[server.action.force_stop]
+en = "Force stop"
+[server.action.delete]
+en = "Delete server"
+[server.action.open_folder]
+en = "Open server folder"
+[server.action.start_error]
+en = "Unable to start the server"
+
+[server.tab.console]
+en = "Console"
+[server.tab.properties]
+en = "Properties"
+
+[server.platform.title]
+en = "Platform"
+[server.platform.vanilla_desc]
+en = "The official server from Mojang. No plugins or mods."
+[server.platform.paper_desc]
+en = "A fast, widely used server that runs Bukkit, Spigot and Paper plugins. The usual choice for a plugin server."
+[server.platform.purpur_desc]
+en = "A Paper fork with extra configuration options. Runs Paper plugins."
+[server.platform.fabric_desc]
+en = "Runs Fabric mods. Use this to host a Fabric modpack."
+[server.platform.forge_desc]
+en = "Runs Forge mods. Use this to host a Forge modpack."
+[server.platform.neoforge_desc]
+en = "Runs NeoForge mods. Use this to host a NeoForge modpack."
+
+[server.create.title]
+en = "New Server"
+[server.create.action]
+en = "Create Server"
+[server.create.error]
+en = "Unable to create the server"
+[server.create.name_placeholder]
+en = "Leave empty to name it after the platform and version"
+[server.create.group]
+en = "Group"
+[server.create.group_placeholder]
+en = "None"
+[server.create.source]
+en = "Based on"
+[server.create.no_source]
+en = "Nothing, start empty"
+[server.create.source_desc]
+en = "Pick one of your modded instances to build a server that matches it, with its mods copied over."
+[server.create.source_selected_desc]
+en = "Version and platform are taken from the instance. Its mods are copied, leaving out ones that only work on the client."
+
+[server.jar.title]
+en = "Server jar"
+[server.jar.desc]
+en = "Normally the platform's own jar is downloaded for you. Use your own to run a fork or a build that isn't offered."
+[server.jar.custom]
+en = "Use a custom server jar"
+[server.jar.custom_desc]
+en = "The jar is copied into the server's folder. The platform still decides whether the server takes plugins or mods, and the Minecraft version picks the Java it runs on."
+[server.jar.custom_label]
+en = "Custom jar"
+[server.jar.none]
+en = "No jar selected"
+[server.jar.pick]
+en = "Select a server jar"
+[server.jar.browse]
+en = "Browse"
+
+[server.software.title]
+en = "Server software"
+[server.software.desc]
+en = "Switch to another platform or Minecraft version. The new server is downloaded for you, and worlds, plugins and mods stay where they are."
+[server.software.version]
+en = "Minecraft version"
+[server.software.current]
+en = "Currently ${details: &str}"
+[server.software.switch]
+en = "Switch to ${name: &str}"
+[server.software.switch_plain]
+en = "Switch"
+[server.software.loading]
+en = "Loading versions…"
+[server.software.load_error]
+en = "Unable to load the Minecraft versions."
+[server.software.retry]
+en = "Retry"
+[server.software.none]
+en = "${platform: &str} doesn't have a server for any Minecraft release."
+[server.software.stop_first]
+en = "Stop the server before changing its software."
+[server.software.downgrade]
+en = "Minecraft can't safely open a world in an older version than it was last played in. Back up your worlds before going back to ${version: &str}."
+[server.software.plugins_left]
+en = "Your plugins stay in the plugins folder, but ${platform: &str} doesn't load plugins."
+[server.software.mods_left]
+en = "Your mods stay in the mods folder, but ${platform: &str} doesn't load mods."
+[server.software.other_loader]
+en = "Mods made for ${old: &str} usually won't load on ${new: &str}, so you may need their ${new: &str} versions."
+[server.software.bukkit_worlds]
+en = "Paper and Purpur keep the Nether and the End in their own world folders, which ${platform: &str} won't pick up."
+[server.software.custom_jar_off]
+en = "Your custom jar is switched off so the new software runs. You can turn it back on below."
+[server.software.error]
+en = "Unable to switch server software"
+
+[server.eula.agree]
+en = "I agree to the Minecraft End User License Agreement"
+[server.eula.read]
+en = "Read the EULA"
+[server.eula.accept]
+en = "Accept EULA"
+[server.eula.needed]
+en = "This server can't start until the Minecraft EULA is accepted"
+[server.eula.needed_short]
+en = "EULA not accepted"
+
+[server.list.summary]
+en = "${total: usize} total · ${running: usize} online"
+[server.list.linked_to]
+en = "Synced with ${name: &str}"
+[server.list.empty_title]
+en = "Host your own server"
+[server.list.empty_body]
+en = "Run a Minecraft server for you and your friends, managed right here alongside your instances."
+[server.list.feature_console]
+en = "Live console"
+[server.list.feature_console_desc]
+en = "Watch the server log and run commands without a terminal."
+[server.list.feature_content]
+en = "Plugins and mods"
+[server.list.feature_content_desc]
+en = "Install from Modrinth and CurseForge, with updates handled for you."
+[server.list.feature_sync]
+en = "Matches your modpack"
+[server.list.feature_sync_desc]
+en = "Generate a server from a client instance and keep their mods in step."
+[server.list.create_first]
+en = "Create your first server"
+
+[server.console.placeholder]
+en = "Type a command, e.g. op Steve"
+[server.console.send]
+en = "Send"
+[server.console.offline_title]
+en = "The server is offline"
+[server.console.offline_body]
+en = "Start it to see its console here. Output from this session stays visible after it stops."
+[server.console.quick_players]
+en = "Players"
+[server.console.quick_save]
+en = "Save world"
+[server.console.quick_day]
+en = "Set day"
+[server.console.quick_weather]
+en = "Clear weather"
+
+[server.properties.search]
+en = "Search properties"
+[server.properties.section_general]
+en = "General"
+[server.properties.section_world]
+en = "World"
+[server.properties.section_network]
+en = "Network"
+[server.properties.section_resource_pack]
+en = "Resource pack"
+[server.properties.section_other]
+en = "Other"
+[server.properties.no_match]
+en = "No properties match your search."
+[server.properties.reload]
+en = "Reload from disk"
+[server.properties.revert]
+en = "Revert"
+[server.properties.save]
+en = "Save changes (${count: usize})"
+[server.properties.saved]
+en = "Saved"
+[server.properties.restart_needed]
+en = "Restart the server to apply changes"
+[server.properties.empty_title]
+en = "No server.properties yet"
+[server.properties.empty_body]
+en = "The server writes this file the first time it starts. Start it once, then come back here to configure it."
+
+[server.settings.eula_title]
+en = "License"
+[server.settings.eula_desc]
+en = "Mojang requires every server owner to accept the EULA."
+[server.settings.memory_title]
+en = "Memory"
+[server.settings.memory_desc]
+en = "How much RAM the server may use. Modded servers usually want 4 GB or more."
+[server.settings.memory_custom]
+en = "Set memory limits"
+[server.settings.java_title]
+en = "Java"
+[server.settings.java_desc]
+en = "By default the server uses the Java version its Minecraft version needs, downloaded automatically."
+[server.settings.jvm_flags]
+en = "Custom JVM arguments"
+[server.settings.jvm_flags_placeholder]
+en = "e.g. -XX:+UseG1GC"
+[server.settings.java_custom]
+en = "Use a specific Java installation"
+[server.settings.java_none]
+en = "No Java installation selected"
+[server.settings.java_pick]
+en = "Select a Java installation"
+[server.settings.java_browse]
+en = "Browse"
+[server.settings.behaviour_title]
+en = "Behaviour"
+[server.settings.behaviour_desc]
+en = "What the launcher does when the server stops."
+[server.settings.auto_restart]
+en = "Restart on crash"
+[server.settings.auto_restart_desc]
+en = "Start the server again if it stops without being asked to."
+[server.settings.sync_title]
+en = "Sync with an instance"
+[server.settings.sync_desc]
+en = "Copy mods from a client instance so players can connect without mismatches. You review every change first."
+[server.settings.sync_pick]
+en = "Choose an instance"
+[server.settings.sync_review]
+en = "Review & sync"
+[server.settings.sync_stop_first]
+en = "Stop the server before syncing its mods."
+[server.settings.delete_title]
+en = "Delete this server"
+[server.settings.delete_desc]
+en = "Removes the server, its worlds and its configuration. This can't be undone."
+
+[server.sync.title]
+en = "Sync ${client: &str} → ${server: &str}"
+[server.sync.title_generic]
+en = "Sync mods"
+[server.sync.scanning]
+en = "Comparing mods…"
+[server.sync.failed]
+en = "Unable to sync mods"
+[server.sync.explanation]
+en = "Mods are matched by file. Ones marked client only are left out by default; tick them if you know the server needs them."
+[server.sync.version_mismatch]
+en = "These instances are on different Minecraft versions (${versions: &str}), so most mods won't work on both."
+[server.sync.loader_mismatch]
+en = "These instances use different loaders (${loaders: &str}), so the mods aren't interchangeable."
+[server.sync.to_copy]
+en = "${count: usize} to copy"
+[server.sync.to_remove]
+en = "${count: usize} to remove"
+[server.sync.skipped]
+en = "${count: usize} skipped"
+[server.sync.select_all]
+en = "Select all"
+[server.sync.select_none]
+en = "Select none"
+[server.sync.state_new]
+en = "New"
+[server.sync.state_present]
+en = "On server"
+[server.sync.state_remove]
+en = "Remove"
+[server.sync.nothing]
+en = "Neither instance has any mods."
+[server.sync.apply]
+en = "Apply sync"

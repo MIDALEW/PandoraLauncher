@@ -44,25 +44,27 @@ if [[ -n "$CARGO_PACKAGER_SIGN_PRIVATE_KEY" ]]; then
     cargo packager signer sign dist/PandoraLauncher.dmg
     cargo packager signer sign dist/PandoraLauncher.app.tar.gz
 
+    GITHUB_REPO="${GITHUB_REPOSITORY_URL:-https://github.com/Moulberry/PandoraLauncher}"
     echo "{
     \"version\": \"$version\",
     \"downloads\": {
         \"universal\": {
             \"executable\": {
-                \"download\": \"https://github.com/Moulberry/PandoraLauncher/releases/download/v$version/PandoraLauncher-macOS-Universal-Portable\",
+                \"download\": \"$GITHUB_REPO/releases/download/v$version/PandoraLauncher-macOS-Universal-Portable\",
                 \"size\": $(wc -c < dist/PandoraLauncher-macOS-Universal-Portable),
                 \"sha1\": \"$(sha1sum dist/PandoraLauncher-macOS-Universal-Portable | cut -d ' ' -f 1)\",
                 \"sig\": \"$(cat dist/PandoraLauncher-macOS-Universal-Portable.sig)\"
             },
             \"app\": {
-                \"download\": \"https://github.com/Moulberry/PandoraLauncher/releases/download/v$version/PandoraLauncher.app.tar.gz\",
+                \"download\": \"$GITHUB_REPO/releases/download/v$version/PandoraLauncher.app.tar.gz\",
                 \"size\": $(wc -c < dist/PandoraLauncher.app.tar.gz),
                 \"sha1\": \"$(sha1sum dist/PandoraLauncher.app.tar.gz | cut -d ' ' -f 1)\",
                 \"sig\": \"$(cat dist/PandoraLauncher.app.tar.gz.sig)\"
             }
         }
     }
-}" > dist/update_manifest_macos.json
+}" > dist/update_macos.json
+    cp dist/update_macos.json dist/update_manifest_macos.json
 
     rm dist/*.sig
 fi

@@ -1,12 +1,22 @@
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use indexmap::IndexMap;
 use once_cell::sync::Lazy;
-use schema::{auxiliary::AuxDisabledChildren, content::ContentSource, curseforge::{CurseforgeModLoaderType, CurseforgeModpackFile, CurseforgeModpackMinecraft}, loader::Loader, modrinth::ModrinthLoader, server_status::ServerStatus, text_component::FlatTextComponent, unique_bytes::UniqueBytes};
+use schema::{
+    auxiliary::AuxDisabledChildren,
+    content::ContentSource,
+    content_label::ContentLabel,
+    curseforge::{CurseforgeModLoaderType, CurseforgeModpackFile, CurseforgeModpackMinecraft},
+    loader::Loader,
+    modrinth::ModrinthLoader,
+    server_status::ServerStatus,
+    text_component::FlatTextComponent,
+    unique_bytes::UniqueBytes,
+};
 
-use crate::{safe_path::SafePath};
+use crate::safe_path::SafePath;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct InstanceID {
     pub index: usize,
     pub generation: usize,
@@ -84,6 +94,9 @@ pub struct InstanceContentSummary {
     pub content_source: ContentSource,
     pub update: ContentUpdateContext,
     pub disabled_children: Arc<AuxDisabledChildren>,
+    pub label: ContentLabel,
+    /// Labels for a modpack's own files, keyed by [`schema::content_label::child_label_keys`].
+    pub child_labels: Arc<BTreeMap<Arc<str>, ContentLabel>>,
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +117,13 @@ pub enum ContentFolder {
     Mods,
     ResourcePacks,
     Shaders,
+    /// Bukkit-style server plugins. Only ever populated for server instances on a plugin
+    /// platform, so client instances simply never load it.
+    Plugins,
+    /// Datapacks. A server loads them from its world, `world/datapacks`. A client instance keeps
+    /// them in `datapacks/` the way the Modrinth App and `.mrpack` files do, since vanilla only reads
+    /// datapacks from inside a world; they're copied into a world from there.
+    Datapacks,
 }
 
 impl ContentFolder {
@@ -112,6 +132,8 @@ impl ContentFolder {
             ContentFolder::Mods => "mods",
             ContentFolder::ResourcePacks => "resourcepacks",
             ContentFolder::Shaders => "shaderpacks",
+            ContentFolder::Plugins => "plugins",
+            ContentFolder::Datapacks => "datapacks",
         }
     }
 }
@@ -183,6 +205,7 @@ pub struct ModpackFile {
     pub summary: Option<Arc<ContentSummary>>,
     pub default_disabled: bool,
     pub disabled_third_party_downloads: bool,
+    pub project_id: Option<Arc<str>>,
 }
 
 impl ModpackFile {
@@ -202,7 +225,7 @@ pub enum ModpackFileSource {
     },
     Builtin {
         bytes: Arc<[u8]>,
-    }
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -213,6 +236,10 @@ pub enum ContentType {
     Forge,
     NeoForge,
     JavaModule,
+    /// Bukkit-style plugin, described by `plugin.yml`.
+    BukkitPlugin,
+    /// Paper-style plugin, described by `paper-plugin.yml`.
+    PaperPlugin,
     ModrinthModpack {
         files: Arc<[ModpackFile]>,
         dependencies: IndexMap<Arc<str>, Arc<str>>,
@@ -224,9 +251,15 @@ pub enum ContentType {
     },
     ResourcePack,
     ShaderPack,
+    /// A pack with a `data/` folder and no `assets/`, which only does anything as a datapack.
+    Datapack,
 }
 
 impl ContentType {
+    pub fn is_modpack(&self) -> bool {
+        matches!(self, Self::ModrinthModpack { .. } | Self::CurseforgeModpack { .. })
+    }
+
     pub fn modpack_files(&self) -> Option<&Arc<[ModpackFile]>> {
         match self {
             ContentType::ModrinthModpack { files, .. } => Some(files),
@@ -237,18 +270,20 @@ impl ContentType {
 
     pub fn content_folder(&self) -> Option<&'static str> {
         match self {
-            Self::Fabric | Self::Forge | Self::LegacyForge | Self::NeoForge | Self::JavaModule | Self::ModrinthModpack { .. } | Self::CurseforgeModpack { .. } => {
-                Some("mods")
-            },
-            ContentType::ResourcePack => {
-                Some("resourcepacks")
-            },
-            ContentType::ShaderPack => {
-                Some("shaderpacks")
-            },
-            ContentType::Unknown => {
-                None
-            }
+            Self::Fabric
+            | Self::Forge
+            | Self::LegacyForge
+            | Self::NeoForge
+            | Self::JavaModule
+            | Self::ModrinthModpack { .. }
+            | Self::CurseforgeModpack { .. } => Some("mods"),
+            ContentType::ResourcePack => Some("resourcepacks"),
+            ContentType::ShaderPack => Some("shaderpacks"),
+            ContentType::Datapack => Some("datapacks"),
+            // Only reached for non-server installs, since a plugin fetched for a client instance
+            // is a mod. `plugins_folder_for` overrides this to `plugins` for plugin servers.
+            ContentType::BukkitPlugin | ContentType::PaperPlugin => Some("plugins"),
+            ContentType::Unknown => None,
         }
     }
 
@@ -256,6 +291,10 @@ impl ContentType {
         match self {
             Self::ResourcePack => false,
             Self::ShaderPack => false,
+            Self::Datapack => false,
+            // Plugins target the Bukkit API rather than one Minecraft release, and routinely run on
+            // versions they don't list yet
+            Self::BukkitPlugin | Self::PaperPlugin => false,
             _ => true,
         }
     }
@@ -270,14 +309,63 @@ impl ContentType {
         }
     }
 
+    /// The loader a mod of this type is made for. None for anything that isn't a mod.
+    pub fn mod_loader(&self) -> Option<Loader> {
+        match self {
+            Self::Fabric => Some(Loader::Fabric),
+            Self::LegacyForge | Self::Forge => Some(Loader::Forge),
+            Self::NeoForge => Some(Loader::NeoForge),
+            _ => None,
+        }
+    }
+
     pub fn modrinth_loaders(&self, fallback: ModrinthLoader) -> Arc<[ModrinthLoader]> {
         match self {
             ContentType::Fabric => [ModrinthLoader::Fabric].into(),
             ContentType::Forge | ContentType::LegacyForge => [ModrinthLoader::Forge].into(),
             ContentType::NeoForge => [ModrinthLoader::NeoForge].into(),
             ContentType::ResourcePack => [ModrinthLoader::Minecraft].into(),
+            ContentType::Datapack => [ModrinthLoader::Datapack].into(),
             ContentType::ShaderPack => [ModrinthLoader::Iris, ModrinthLoader::Optifine, ModrinthLoader::Canvas].into(),
-            ContentType::Unknown | ContentType::JavaModule | ContentType::ModrinthModpack { .. } | ContentType::CurseforgeModpack { .. } => [fallback].into(),
+            // A Bukkit plugin runs on anything implementing the Bukkit API, and plenty only list
+            // Spigot or Bukkit, so updates are looked up across all of them
+            ContentType::BukkitPlugin => [
+                ModrinthLoader::Paper,
+                ModrinthLoader::Spigot,
+                ModrinthLoader::Bukkit,
+                ModrinthLoader::Purpur,
+            ]
+            .into(),
+            // `paper-plugin.yml` plugins use Paper-only API, so Spigot and Bukkit builds won't do
+            ContentType::PaperPlugin => [ModrinthLoader::Paper, ModrinthLoader::Purpur].into(),
+            ContentType::Unknown
+            | ContentType::JavaModule
+            | ContentType::ModrinthModpack { .. }
+            | ContentType::CurseforgeModpack { .. } => [fallback].into(),
+        }
+    }
+
+    /// The Modrinth loaders to check for versions of this content on an instance using `loader`.
+    /// Everything on a plugin server is a plugin, including jars that also carry a mod
+    /// descriptor and so get detected as mods.
+    pub fn modrinth_loaders_for(&self, loader: Loader) -> Arc<[ModrinthLoader]> {
+        match self {
+            ContentType::ResourcePack
+            | ContentType::ShaderPack
+            | ContentType::ModrinthModpack { .. }
+            | ContentType::CurseforgeModpack { .. } => self.modrinth_loaders(loader.as_modrinth_loader()),
+            _ if loader == Loader::Paper => loader.compatible_modrinth_loaders().into(),
+            _ => self.modrinth_loaders(loader.as_modrinth_loader()),
+        }
+    }
+
+    /// The CurseForge loader to check for files of this content on an instance using `loader`.
+    /// Plugin files on CurseForge have no loader at all.
+    pub fn curseforge_loader_for(&self, loader: Loader) -> Option<CurseforgeModLoaderType> {
+        if loader == Loader::Paper {
+            None
+        } else {
+            self.curseforge_loader()
         }
     }
 
@@ -286,7 +374,15 @@ impl ContentType {
             ContentType::Fabric => Some(CurseforgeModLoaderType::Fabric),
             ContentType::Forge | ContentType::LegacyForge => Some(CurseforgeModLoaderType::Forge),
             ContentType::NeoForge => Some(CurseforgeModLoaderType::NeoForge),
-            ContentType::Unknown | ContentType::JavaModule | ContentType::ModrinthModpack { .. } | ContentType::CurseforgeModpack { .. } | ContentType::ResourcePack | ContentType::ShaderPack => None,
+            ContentType::Unknown
+            | ContentType::JavaModule
+            | ContentType::BukkitPlugin
+            | ContentType::PaperPlugin
+            | ContentType::ModrinthModpack { .. }
+            | ContentType::CurseforgeModpack { .. }
+            | ContentType::ResourcePack
+            | ContentType::ShaderPack
+            | ContentType::Datapack => None,
         }
     }
 }
@@ -299,14 +395,18 @@ pub enum ContentUpdateStatus {
     ErrorInvalidHash,
     AlreadyUpToDate,
     Modrinth,
-    Curseforge
+    Curseforge,
 }
 
 impl ContentUpdateStatus {
     pub fn can_update(&self) -> bool {
         match self {
             ContentUpdateStatus::Modrinth | ContentUpdateStatus::Curseforge => true,
-            ContentUpdateStatus::Unknown | ContentUpdateStatus::ManualInstall | ContentUpdateStatus::ErrorNotFound | ContentUpdateStatus::ErrorInvalidHash | ContentUpdateStatus::AlreadyUpToDate => false,
+            ContentUpdateStatus::Unknown
+            | ContentUpdateStatus::ManualInstall
+            | ContentUpdateStatus::ErrorNotFound
+            | ContentUpdateStatus::ErrorInvalidHash
+            | ContentUpdateStatus::AlreadyUpToDate => false,
         }
     }
 }
@@ -320,7 +420,11 @@ pub struct ContentUpdateContext {
 
 impl ContentUpdateContext {
     pub fn new(status: ContentUpdateStatus, for_loader: Loader, for_version: &'static str) -> Self {
-        Self { status, for_loader, for_version }
+        Self {
+            status,
+            for_loader,
+            for_version,
+        }
     }
 
     pub fn status_if_matches(&self, loader: Loader, version: &'static str) -> ContentUpdateStatus {

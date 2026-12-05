@@ -1,27 +1,52 @@
-use std::{path::Path, sync::{Arc, atomic::AtomicBool}};
+use std::{
+    path::Path,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use parking_lot::Mutex;
 
 use bridge::{
     handle::BackendHandle,
     install::ContentInstall,
-    instance::{InstanceID, InstanceContentID},
-    message::{MessageToBackend, QuickPlayLaunch},
+    instance::{InstanceContentID, InstanceID, InstanceStatus},
+    message::{GameOutputMsg, MessageToBackend, QuickPlayLaunch},
     modal_action::ModalAction,
 };
 use gpui::{prelude::*, *};
 use gpui_component::{Root, Theme, scroll::ScrollableElement, v_flex};
 use rustc_hash::FxHashSet;
-use schema::quickplay::QuickplayPreset;
-use ustr::Ustr;
+use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::{Backwards, CloseWindow, Forwards, OpenSettings, entity::DataEntities, game_output::{GameOutput, GameOutputRoot}, interface_config::{InterfaceConfig, LiveGameOutputDisplay}, modals, pages::instance::instance_page::InstanceSubpageType, ui::{LauncherUI, PageType}};
+use crate::{
+    Backwards, CloseWindow, Forwards, OpenSettings, clear_game_output_window,
+    entity::DataEntities,
+    game_output::{GameOutput, GameOutputRoot, GameOutputTarget},
+    get_game_output_window,
+    interface_config::{InterfaceConfig, LiveGameOutputDisplay},
+    modals,
+    pages::instance::instance_page::InstanceSubpageType,
+    set_game_output_window,
+    ui::{LauncherUI, PageType},
+};
 
 pub struct LauncherRootGlobal {
     pub root: Entity<LauncherRoot>,
 }
 
 impl Global for LauncherRootGlobal {}
+
+/// Whether the instance `id` is running, or launching or stopping. Not for use while drawing,
+/// which happens while the launcher root is being updated.
+pub fn is_instance_running(id: InstanceID, cx: &App) -> bool {
+    let Some(global) = cx.try_global::<LauncherRootGlobal>() else {
+        return false;
+    };
+    let instances = global.root.read(cx).data.instances.read(cx);
+    instances
+        .entries
+        .get(&id)
+        .is_some_and(|entry| entry.read(cx).status != InstanceStatus::NotRunning)
+}
 
 pub struct LauncherRoot {
     pub ui: Entity<LauncherUI>,
@@ -30,11 +55,7 @@ pub struct LauncherRoot {
 }
 
 impl LauncherRoot {
-    pub fn new(
-        data: &DataEntities,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let launcher_ui = cx.new(|cx| LauncherUI::new(data, window, cx));
 
         let focus_handle = cx.focus_handle();
@@ -54,7 +75,7 @@ pub(crate) fn should_render_custom_titlebar() -> bool {
     RENDER_CUSTOM_TITLEBAR.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-pub(crate)fn set_should_render_custom_titlebar(value: bool) {
+pub(crate) fn set_should_render_custom_titlebar(value: bool) {
     RENDER_CUSTOM_TITLEBAR.store(value, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -67,16 +88,34 @@ impl Render for LauncherRoot {
                 l: 0.25,
                 a: 1.,
             };
-            return v_flex().size_full().text_color(gpui::white()).bg(purple).child(message.clone()).overflow_y_scrollbar().into_any_element();
+            return v_flex()
+                .size_full()
+                .text_color(gpui::white())
+                .bg(purple)
+                .child(message.clone())
+                .overflow_y_scrollbar()
+                .into_any_element();
         }
         if let Some(message) = &*self.data.panic_messages.panic_message.read() {
-            return v_flex().size_full().text_color(gpui::white()).bg(gpui::blue()).child(message.clone()).overflow_y_scrollbar().into_any_element();
+            return v_flex()
+                .size_full()
+                .text_color(gpui::white())
+                .bg(gpui::blue())
+                .child(message.clone())
+                .overflow_y_scrollbar()
+                .into_any_element();
         }
         if self.data.backend_handle.is_closed() {
-            return v_flex().size_full().text_color(gpui::white()).bg(gpui::red()).child(t::system::backend_shutdown()).into_any_element();
+            return v_flex()
+                .size_full()
+                .text_color(gpui::white())
+                .bg(gpui::red())
+                .child(t::system::backend_shutdown())
+                .into_any_element();
         }
 
         Theme::global_mut(cx).sheet.margin_top = Pixels::ZERO;
+        Theme::global_mut(cx).notification.placement = Anchor::BottomRight;
 
         let sheet_layer = Root::render_sheet_layer(window, cx);
         let dialog_layer = Root::render_dialog_layer(window, cx);
@@ -134,11 +173,7 @@ impl Render for LauncherRoot {
     }
 }
 
-pub fn start_new_account_login(
-    backend_handle: &BackendHandle,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub fn start_new_account_login(backend_handle: &BackendHandle, window: &mut Window, cx: &mut App) {
     let modal_action = ModalAction::default();
 
     backend_handle.send(MessageToBackend::AddNewAccount {
@@ -147,6 +182,22 @@ pub fn start_new_account_login(
 
     let title = t::account::add::title();
     modals::generic::show_modal(window, cx, title.into(), t::account::add::error().into(), modal_action);
+}
+
+/// The game output window opens where it was left last time, so a crash log that needed
+/// widening to read doesn't go back to being unreadable the next launch.
+fn game_output_window_options(cx: &App) -> WindowOptions {
+    WindowOptions {
+        app_id: Some("PandoraLauncher".into()),
+        window_min_size: Some(size(px(360.0), px(240.0))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(t::system::game_output().into()),
+            ..Default::default()
+        }),
+        window_decorations: Some(WindowDecorations::Server),
+        window_bounds: crate::window_bounds_from_config(&InterfaceConfig::get(cx).game_output_window_bounds),
+        ..Default::default()
+    }
 }
 
 pub fn start_instance(
@@ -186,6 +237,16 @@ pub fn start_instance(
     modals::generic::show_modal(window, cx, title, t::instance::start::error().into(), modal_action);
 
     let window_handle = window.window_handle();
+    let separate_window_options = game_output_window_options(cx);
+    let reuse_game_output_window = InterfaceConfig::get(cx).reuse_game_output_window;
+
+    // Resolved up front since the entry is what the output window acts on, and the app
+    // is only reachable for it before the spawn
+    let target = data.instances.read(cx).entries.get(&id).map(|instance| GameOutputTarget {
+        instance: Some(instance.clone()),
+        backend_handle: data.backend_handle.clone(),
+    });
+
     let data = data.clone();
     cx.spawn(async move |cx| {
         let Ok(receiver) = receiver.await else {
@@ -195,27 +256,20 @@ pub fn start_instance(
         match live_game_output_display {
             LiveGameOutputDisplay::Hidden => {},
             LiveGameOutputDisplay::SeparateWindow => {
-                let options = WindowOptions {
-                    app_id: Some("PandoraLauncher".into()),
-                    window_min_size: Some(size(px(360.0), px(240.0))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some(t::system::game_output().into()),
-                        ..Default::default()
-                    }),
-                    window_decorations: Some(WindowDecorations::Server),
-                    ..Default::default()
+                let receiver = if reuse_game_output_window {
+                    attach_to_game_output_window(receiver, target.clone(), cx)
+                } else {
+                    Some(receiver)
                 };
-                _ = cx.open_window(options, |window, cx| {
-                    let game_output = cx.new(|cx| GameOutput::new(receiver, cx));
-                    let game_output_root = cx.new(|cx| GameOutputRoot::new(game_output.clone(), window, cx));
-                    window.activate_window();
-                    cx.new(|cx| Root::new(game_output_root, window, cx))
-                });
+                if let Some(receiver) = receiver {
+                    open_game_output_window(separate_window_options, receiver, target, cx);
+                }
             },
             LiveGameOutputDisplay::TabOnInstancePage => {
                 _ = cx.update_window(window_handle, |_, window, cx| {
                     let game_output = cx.new(|cx| GameOutput::new(receiver, cx));
-                    let game_output_root = cx.new(|cx| GameOutputRoot::new(game_output.clone(), window, cx));
+                    let game_output_root =
+                        cx.new(|cx| GameOutputRoot::new(game_output.clone(), target.clone(), window, cx));
 
                     let Some(instance_entry) = data.instances.read(cx).entries.get(&id).cloned() else {
                         return;
@@ -226,67 +280,75 @@ pub fn start_instance(
                     });
 
                     let config = InterfaceConfig::get(cx);
-                    if matches!(config.main_page, PageType::InstancePage { .. }) && config.instance_subpage != InstanceSubpageType::LiveGameOutput {
+                    if matches!(config.main_page, PageType::InstancePage { .. })
+                        && config.instance_subpage != InstanceSubpageType::LiveGameOutput
+                    {
                         InterfaceConfig::get_mut(cx).instance_subpage = InstanceSubpageType::LiveGameOutput;
                     }
                 });
             },
         }
-    }).detach();
+    })
+    .detach();
 }
 
-pub fn start_quickplay(
-    preset: QuickplayPreset,
-    minecraft_version: Ustr,
-    quick_play: Option<QuickPlayLaunch>,
-    backend_handle: BackendHandle,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let modal_action = ModalAction::default();
-
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-
-    let live_game_output_display = InterfaceConfig::get(cx).live_game_output_display;
-    let live_game_output = if live_game_output_display == LiveGameOutputDisplay::Hidden {
-        None
-    } else {
-        Some(sender)
+/// Hands a run's output to the game output window kept around for reuse, appending it to
+/// what that window already shows. Gives the receiver back when there's no such window left
+/// to take it, so the caller can open one instead.
+fn attach_to_game_output_window(
+    receiver: UnboundedReceiver<GameOutputMsg>,
+    target: Option<GameOutputTarget>,
+    cx: &mut AsyncApp,
+) -> Option<UnboundedReceiver<GameOutputMsg>> {
+    let Some(handle) = get_game_output_window() else {
+        return Some(receiver);
     };
 
-    backend_handle.send(MessageToBackend::StartQuickplayInstance {
-        preset,
-        minecraft_version,
-        quick_play,
-        live_game_output,
-        modal_action: modal_action.clone(),
+    let mut receiver = Some(receiver);
+    let attached = cx.update_window(handle, |root, window, cx| {
+        let Some(game_output_root) = root
+            .downcast::<Root>()
+            .ok()
+            .and_then(|root| root.read(cx).view().clone().downcast::<GameOutputRoot>().ok())
+        else {
+            return false;
+        };
+        let Some(receiver) = receiver.take() else {
+            return false;
+        };
+        game_output_root.update(cx, |game_output_root, cx| game_output_root.attach(receiver, target, cx));
+        window.activate_window();
+        true
     });
 
-    let title: SharedString = "Starting Minecraft".into();
-    modals::generic::show_modal(window, cx, title, t::instance::start::error().into(), modal_action);
+    if attached.unwrap_or(false) {
+        None
+    } else {
+        clear_game_output_window();
+        receiver
+    }
+}
 
-    cx.spawn(async move |cx| {
-        let Ok(receiver) = receiver.await else {
-            return;
-        };
-
-        let options = WindowOptions {
-            app_id: Some("PandoraLauncher".into()),
-            window_min_size: Some(size(px(360.0), px(240.0))),
-            titlebar: Some(TitlebarOptions {
-                title: Some(t::system::game_output().into()),
-                ..Default::default()
-            }),
-            window_decorations: Some(WindowDecorations::Server),
-            ..Default::default()
-        };
-        _ = cx.open_window(options, |window, cx| {
-            let game_output = cx.new(|cx| GameOutput::new(receiver, cx));
-            let game_output_root = cx.new(|cx| GameOutputRoot::new(game_output.clone(), window, cx));
-            window.activate_window();
-            cx.new(|cx| Root::new(game_output_root, window, cx))
+fn open_game_output_window(
+    options: WindowOptions,
+    receiver: UnboundedReceiver<GameOutputMsg>,
+    target: Option<GameOutputTarget>,
+    cx: &mut AsyncApp,
+) {
+    let opened = cx.open_window(options, |window, cx| {
+        let game_output = cx.new(|cx| GameOutput::new(receiver, cx));
+        let game_output_root = cx.new(|cx| {
+            crate::observe_game_output_window_bounds(window, cx);
+            GameOutputRoot::new(game_output.clone(), target, window, cx)
         });
-    }).detach();
+        window.activate_window();
+        cx.new(|cx| Root::new(game_output_root, window, cx))
+    });
+
+    // Kept regardless of the setting, so turning it on applies to the window already open
+    if let Ok(handle) = opened {
+        set_game_output_window(handle.into());
+    }
 }
 
 pub fn start_install(
@@ -331,12 +393,7 @@ pub fn change_mod_version(
     modals::generic::show_notification(window, cx, t::instance::content::install::error().into(), modal_action);
 }
 
-pub fn start_update_check(
-    instance: InstanceID,
-    backend_handle: &BackendHandle,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub fn start_update_check(instance: InstanceID, backend_handle: &BackendHandle, window: &mut Window, cx: &mut App) {
     let modal_action = ModalAction::default();
 
     backend_handle.send(MessageToBackend::UpdateCheck {
@@ -373,7 +430,12 @@ pub fn update_single_mod(
         modal_action: modal_action.clone(),
     });
 
-    modals::generic::show_notification(window, cx, t::instance::content::update::download::error().into(), modal_action);
+    modals::generic::show_notification(
+        window,
+        cx,
+        t::instance::content::update::download::error().into(),
+        modal_action,
+    );
 }
 
 pub fn generate_metadata(
@@ -428,12 +490,31 @@ pub fn upload_log_file(
     modals::generic::show_modal(window, cx, title, t::instance::logs::upload::error().into(), modal_action);
 }
 
-pub fn switch_page(
-    page: PageType,
-    breadcrumbs: &[PageType],
-    window: &mut Window,
-    cx: &mut App,
-) {
+/// Shows `page` in the main window and brings the window to the front, for windows beside it, such
+/// as the settings, that lead to one of its pages.
+pub fn show_in_main_window(page: PageType, cx: &mut App) {
+    let main_window = cx.windows().into_iter().find_map(|window| {
+        let root = window.downcast::<Root>()?;
+        root.read(cx).ok()?.view().clone().downcast::<LauncherRoot>().ok()?;
+        Some(root)
+    });
+    if let Some(main_window) = main_window {
+        _ = main_window.update(cx, |_, window, cx| {
+            switch_page(page, &[], window, cx);
+            window.activate_window();
+        });
+    }
+}
+
+pub fn go_back(window: &mut Window, cx: &mut App) {
+    cx.update_global::<LauncherRootGlobal, ()>(|global, cx| {
+        global.root.update(cx, |launcher_root, cx| {
+            launcher_root.ui.update(cx, |ui, cx| ui.go_back(window, cx));
+        });
+    });
+}
+
+pub fn switch_page(page: PageType, breadcrumbs: &[PageType], window: &mut Window, cx: &mut App) {
     cx.update_global::<LauncherRootGlobal, ()>(|global, cx| {
         global.root.update(cx, |launcher_root, cx| {
             launcher_root.ui.update(cx, |ui, cx| {

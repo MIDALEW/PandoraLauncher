@@ -1,36 +1,62 @@
+//! A CurseForge project's page, the counterpart of the Modrinth one: what the project is, its links
+//! and screenshots, and the same install button its search result has.
+
 use std::sync::Arc;
 
-use bridge::{instance::{ContentFolder, InstanceID}, message::MessageToBackend, meta::MetadataRequest, modal_action::ModalAction};
+use bridge::{
+    instance::{ContentFolder, InstanceID},
+    meta::MetadataRequest,
+};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, WindowExt, button::{Button, ButtonVariants}, h_flex, notification::NotificationType, skeleton::Skeleton, tab::{Tab, TabBar}, text::TextView, v_flex
+    ActiveTheme,
+    button::{Button, ButtonVariants},
+    h_flex,
+    skeleton::Skeleton,
+    tab::{Tab, TabBar},
+    text::TextView,
+    v_flex,
 };
-use schema::{content::ContentSource, curseforge::{CurseforgeClassId, CurseforgeDescriptionRequest, CurseforgeDescriptionResult, CurseforgeModLoaderType, CurseforgeProject, CurseforgeProjectRequest}};
+use rustc_hash::FxHashMap;
+use schema::{
+    content::ContentSource,
+    curseforge::{
+        CurseforgeDescriptionRequest, CurseforgeDescriptionResult, CurseforgeModDetails, CurseforgeModLoaderType,
+        CurseforgeModRequest, CurseforgeModResult,
+    },
+};
 use strum::IntoEnumIterator;
+use ustr::Ustr;
 
 use crate::{
-    component::error_alert::ErrorAlert, entity::{
-        DataEntities, instance::ContentStates, metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState}
-    }, format_downloads, icon::PandoraIcon, pages::curseforge_page::{InstalledContent, PrimaryAction, get_primary_action}
+    component::error_alert::ErrorAlert,
+    entity::{
+        DataEntities,
+        instance::ContentStates,
+        metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState},
+    },
+    format_downloads,
+    icon::PandoraIcon,
+    pages::curseforge_page::{InstalledContent, PrimaryAction, get_primary_action},
 };
 
+type ContentEntity = Entity<Option<Arc<[bridge::instance::InstanceContentSummary]>>>;
 pub struct CurseforgeProjectPage {
     data: DataEntities,
     project_id: u32,
     install_for: Option<InstanceID>,
-    project: Option<Arc<CurseforgeProject>>,
+    project: Option<Arc<CurseforgeModDetails>>,
     description: Option<Arc<str>>,
     error: Option<SharedString>,
     description_error: Option<SharedString>,
     active_tab: usize,
     can_install_latest: bool,
-    specific_installed_content: enum_map::EnumMap<ContentFolder, Vec<InstalledContent>>,
-    all_installed_content: Vec<InstalledContent>,
+    /// What's installed from this project in `install_for`, by content folder, so the install
+    /// button can offer an update or a reinstall instead.
+    installed: enum_map::EnumMap<ContentFolder, Vec<InstalledContent>>,
     content_states: Option<ContentStates>,
-    _project_retry_task: Task<()>,
-    _description_retry_task: Task<()>,
-    _project_subscription: Option<Subscription>,
-    _description_subscription: Option<Subscription>,
+    _retry_tasks: Vec<Task<()>>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl CurseforgeProjectPage {
@@ -41,72 +67,6 @@ impl CurseforgeProjectPage {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut can_install_latest = false;
-        let mut specific_installed_content: enum_map::EnumMap<ContentFolder, Vec<InstalledContent>> = Default::default();
-        let mut all_installed_content = Vec::new();
-        let mut content_states = None;
-
-        if let Some(install_for) = install_for {
-            if let Some(entry) = data.instances.read(cx).entries.get(&install_for) {
-                let instance = entry.read(cx);
-                let instance_content = instance.content.clone();
-                content_states = Some(instance.content_states.clone());
-                let loader = instance.configuration.loader;
-                let minecraft_version = instance.configuration.minecraft_version;
-                can_install_latest = instance.configuration.loader != schema::loader::Loader::Vanilla;
-
-                for content_folder in ContentFolder::iter() {
-                    if let Some(content) = instance_content[content_folder].read(cx) {
-                        for summary in content.iter() {
-                            let ContentSource::CurseforgeProject { project_id: other_project_id } = &summary.content_source else {
-                                continue;
-                            };
-
-                            if project_id != *other_project_id {
-                                continue;
-                            }
-
-                            let installed_content = InstalledContent {
-                                content_id: summary.id,
-                                status: summary.update.status_if_matches(loader, minecraft_version.as_str()),
-                            };
-                            all_installed_content.push(installed_content);
-                            specific_installed_content[content_folder].push(installed_content);
-                        }
-                    }
-
-                    let content = instance_content[content_folder].clone();
-                    cx.observe(&content, move |page, entity, cx| {
-                        let specific = &mut page.specific_installed_content[content_folder];
-
-                        specific.clear();
-
-                        if let Some(content) = entity.read(cx) {
-                            for summary in content.iter() {
-                                let ContentSource::CurseforgeProject { project_id: other_project_id } = &summary.content_source else {
-                                    continue;
-                                };
-
-                                if project_id != *other_project_id {
-                                    continue;
-                                }
-
-                                specific.push(InstalledContent {
-                                    content_id: summary.id,
-                                    status: summary.update.status_if_matches(loader, minecraft_version.as_str()),
-                                });
-                            }
-                        }
-
-                        page.all_installed_content.clear();
-                        for content_folder in ContentFolder::iter() {
-                            page.all_installed_content.extend_from_slice(page.specific_installed_content[content_folder].as_slice());
-                        }
-                    }).detach();
-                }
-            }
-        }
-
         let mut page = Self {
             data: data.clone(),
             project_id,
@@ -116,105 +76,125 @@ impl CurseforgeProjectPage {
             error: None,
             description_error: None,
             active_tab: 0,
-            can_install_latest,
-            specific_installed_content,
-            all_installed_content,
-            content_states,
-            _project_retry_task: Task::ready(()),
-            _description_retry_task: Task::ready(()),
-            _project_subscription: None,
-            _description_subscription: None,
+            can_install_latest: false,
+            installed: Default::default(),
+            content_states: None,
+            _retry_tasks: Vec::new(),
+            _subscriptions: Vec::new(),
         };
-        page.fetch_project(cx);
-        page.fetch_description(cx);
+        page.watch_installed(cx);
+        page.fetch(cx);
         page
     }
 
-    fn get_primary_action(&self, cx: &App) -> PrimaryAction {
-        let mut installed_content_by_project = rustc_hash::FxHashMap::default();
-        if !self.all_installed_content.is_empty() {
-            installed_content_by_project.insert(self.project_id, self.all_installed_content.clone());
+    fn watch_installed(&mut self, cx: &mut Context<Self>) {
+        let Some(install_for) = self.install_for else {
+            return;
+        };
+        let Some(entry) = self.data.instances.read(cx).entries.get(&install_for).cloned() else {
+            return;
+        };
+        let instance = entry.read(cx);
+        self.content_states = Some(instance.content_states.clone());
+        self.can_install_latest = instance.configuration.loader != schema::loader::Loader::Vanilla;
+        let loader = instance.configuration.loader;
+        let minecraft_version = instance.configuration.minecraft_version;
+        let contents = instance.content.clone();
+        let project_id = self.project_id;
+
+        for content_folder in ContentFolder::iter() {
+            let content = contents[content_folder].clone();
+            let collect = move |page: &mut Self, content: &ContentEntity, cx: &mut Context<Self>| {
+                let installed = &mut page.installed[content_folder];
+                installed.clear();
+                if let Some(content) = content.read(cx) {
+                    for summary in content.iter() {
+                        if summary.content_source == (ContentSource::CurseforgeProject { project_id }) {
+                            installed.push(InstalledContent {
+                                content_id: summary.id,
+                                status: summary.update.status_if_matches(loader, minecraft_version.as_str()),
+                            });
+                        }
+                    }
+                }
+            };
+            collect(self, &content, cx);
+            self._subscriptions.push(cx.observe(&content, move |page, content, cx| {
+                collect(page, &content, cx);
+                cx.notify();
+            }));
         }
-        get_primary_action(self.project_id, self.can_install_latest, &installed_content_by_project, cx)
     }
 
-    fn fetch_project(&mut self, cx: &mut Context<Self>) {
-        let request = MetadataRequest::CurseforgeProject(CurseforgeProjectRequest {
-            project_id: self.project_id,
-        });
+    fn get_primary_action(&self, cx: &App) -> PrimaryAction {
+        let installed: Vec<InstalledContent> = self.installed.values().flatten().copied().collect();
+        let mut by_project = FxHashMap::default();
+        if !installed.is_empty() {
+            by_project.insert(self.project_id, installed);
+        }
+        get_primary_action(self.project_id, self.can_install_latest, &by_project, cx)
+    }
 
-        let state = FrontendMetadata::request(&self.data.metadata, request, cx);
+    fn fetch(&mut self, cx: &mut Context<Self>) {
+        let project = FrontendMetadata::request(
+            &self.data.metadata,
+            MetadataRequest::CurseforgeMod(CurseforgeModRequest {
+                mod_id: self.project_id,
+            }),
+            cx,
+        );
+        let description = FrontendMetadata::request(
+            &self.data.metadata,
+            MetadataRequest::CurseforgeDescription(CurseforgeDescriptionRequest {
+                mod_id: self.project_id,
+            }),
+            cx,
+        );
 
-        self._project_subscription = Some(cx.observe(&state, |page, state, cx| {
-            page.update_project_from_metadata(state, cx);
+        self._subscriptions.push(cx.observe(&project, |page, state, cx| {
+            page.update_project(state, cx);
             cx.notify();
         }));
-        self.update_project_from_metadata(state, cx);
+        self._subscriptions.push(cx.observe(&description, |page, state, cx| {
+            page.update_description(state, cx);
+            cx.notify();
+        }));
+        self.update_project(project, cx);
+        self.update_description(description, cx);
     }
 
-    fn update_project_from_metadata(&mut self, state: Entity<FrontendMetadataState>, cx: &mut Context<Self>) {
-        self.project = None;
-        self.error = None;
-
-        let result: FrontendMetadataResult<CurseforgeProject> = state.read(cx).result();
+    fn update_project(&mut self, state: Entity<FrontendMetadataState>, cx: &mut Context<Self>) {
+        let result: FrontendMetadataResult<CurseforgeModResult> = state.read(cx).result();
         match result {
-            FrontendMetadataResult::Loading => {}
-            FrontendMetadataResult::Loaded(project) => {
-                self.project = Some(Arc::new(project.clone()));
-            }
+            FrontendMetadataResult::Loading => {},
+            FrontendMetadataResult::Loaded(result) => {
+                self.error = None;
+                self.project = Some(Arc::new(result.data.clone()));
+            },
             FrontendMetadataResult::Error(error, alive) => {
                 self.error = Some(error);
-
                 if let Some(alive) = alive {
-                    self._project_retry_task = cx.spawn(async move |page, cx| {
+                    self._retry_tasks.push(cx.spawn(async move |page, cx| {
                         alive.await_notification().await;
-                        let _ = page.update(cx, |page, cx| {
-                            page.fetch_project(cx);
+                        _ = page.update(cx, |page, cx| {
+                            page.fetch(cx);
                             cx.notify();
                         });
-                    });
+                    }));
                 }
-            }
+            },
         }
     }
 
-    fn fetch_description(&mut self, cx: &mut Context<Self>) {
-        let request = MetadataRequest::CurseforgeDescription(CurseforgeDescriptionRequest {
-            project_id: self.project_id,
-        });
-
-        let state = FrontendMetadata::request(&self.data.metadata, request, cx);
-
-        self._description_subscription = Some(cx.observe(&state, |page, state, cx| {
-            page.update_description_from_metadata(state, cx);
-            cx.notify();
-        }));
-        self.update_description_from_metadata(state, cx);
-    }
-
-    fn update_description_from_metadata(&mut self, state: Entity<FrontendMetadataState>, cx: &mut Context<Self>) {
-        self.description = None;
-        self.description_error = None;
-
+    fn update_description(&mut self, state: Entity<FrontendMetadataState>, cx: &mut Context<Self>) {
         let result: FrontendMetadataResult<CurseforgeDescriptionResult> = state.read(cx).result();
+        // The description is a nicety: the page is still useful without it, so a failure just
+        // leaves the summary
+        self.description_error = None;
         match result {
-            FrontendMetadataResult::Loading => {}
-            FrontendMetadataResult::Loaded(result) => {
-                self.description = result.data.clone();
-            }
-            FrontendMetadataResult::Error(error, alive) => {
-                self.description_error = Some(error);
-
-                if let Some(alive) = alive {
-                    self._description_retry_task = cx.spawn(async move |page, cx| {
-                        alive.await_notification().await;
-                        let _ = page.update(cx, |page, cx| {
-                            page.fetch_description(cx);
-                            cx.notify();
-                        });
-                    });
-                }
-            }
+            FrontendMetadataResult::Loaded(result) => self.description = result.data.clone(),
+            FrontendMetadataResult::Error(error, _) => self.description_error = Some(error),
+            FrontendMetadataResult::Loading => {},
         }
     }
 }
@@ -237,389 +217,229 @@ impl Render for CurseforgeProjectPage {
             content_states.observe_all();
         }
 
-        let content: AnyElement = if let Some(error) = &self.error {
-            v_flex()
+        if let Some(error) = &self.error {
+            return v_flex()
                 .p_4()
-                .child(ErrorAlert::new(
-                    t::instance::content::error_loading().into(),
-                    error.clone(),
-                ))
-                .into_any_element()
-        } else if let Some(project) = &self.project {
-            let project = Arc::clone(project);
+                .child(ErrorAlert::new(t::instance::content::error_loading().into(), error.clone()))
+                .into_any_element();
+        }
+        let Some(project) = self.project.clone() else {
+            return loading_skeleton().into_any_element();
+        };
+        let hit = &project.hit;
 
-            let icon = if let Some(logo) = &project.logo && !logo.thumbnail_url.is_empty() {
-                gpui::img(SharedUri::from(logo.thumbnail_url.clone()))
-                    .with_fallback(|| Skeleton::new().rounded_lg().size_20().into_any_element())
-            } else {
-                gpui::img(ImageSource::Resource(Resource::Embedded(
-                    "images/default_mod.png".into(),
-                )))
-                .with_fallback(|| Skeleton::new().rounded_lg().size_20().into_any_element())
-            };
+        let icon = match hit.logo.as_ref().filter(|logo| !logo.thumbnail_url.is_empty()) {
+            Some(logo) => gpui::img(SharedUri::from(logo.thumbnail_url.clone()))
+                .with_fallback(|| Skeleton::new().rounded_lg().size_20().into_any_element()),
+            None => gpui::img(ImageSource::Resource(Resource::Embedded("images/default_mod.png".into()))),
+        };
 
-            let categories_el: Option<AnyElement> = {
-                let text = project.categories.iter()
-                    .filter(|category| !category.is_class)
-                    .map(|category| category.name.as_ref())
-                    .collect::<Vec<_>>()
-                    .join(", ");
+        let authors = hit.authors.iter().map(|author| &*author.name).collect::<Vec<_>>().join(", ");
+        let categories = hit
+            .categories
+            .iter()
+            .filter(|category| !category.is_class)
+            .map(|category| &*category.name)
+            .collect::<Vec<_>>()
+            .join(", ");
 
-                if text.is_empty() {
-                    None
-                } else {
-                    Some(h_flex()
-                        .gap_1()
-                        .text_sm()
-                        .child(PandoraIcon::Tags)
-                        .child(text)
-                        .into_any_element())
-                }
-            };
+        let stats = h_flex()
+            .gap_4()
+            .text_sm()
+            .child(h_flex().gap_1().child(PandoraIcon::Download).child(format_downloads(hit.download_count)))
+            .when(!categories.is_empty(), |this| {
+                this.child(h_flex().gap_1().child(PandoraIcon::Tags).child(categories))
+            });
 
-            let stats = h_flex()
-                .gap_4()
-                .child(h_flex().gap_1()
-                    .child(PandoraIcon::Download)
-                    .child(format_downloads(project.download_count.unwrap_or(0))))
-                .when_some(categories_el, |this, el| this.child(el));
-
-            let info_bar = h_flex()
-                .gap_4()
-                .items_center()
-                .text_sm()
-                .child(stats);
-
-            let mut link_row = h_flex().gap_1().flex_wrap();
-
-            let install_button: AnyElement = {
+        // The same button, with the same rules, as the project's search result
+        let primary_action = self.get_primary_action(cx);
+        let install_button = Button::new("install_project")
+            .label(primary_action.text())
+            .icon(primary_action.icon())
+            .with_variant(primary_action.button_variant())
+            .px_6()
+            .on_click({
                 let data = self.data.clone();
+                let hit = hit.clone();
                 let install_for = self.install_for;
-                let project_name: SharedString = project.name.to_string().into();
+                move |_, window, cx| primary_action.perform(&hit, install_for, None, &data, window, cx)
+            });
 
-                let primary_action = if install_for.is_some() {
-                    self.get_primary_action(cx)
-                } else {
-                    PrimaryAction::Install
-                };
+        let link = |id: &'static str, label: SharedString, icon: Option<PandoraIcon>, url: &Arc<str>| {
+            let url = url.to_string();
+            Button::new(id)
+                .label(label)
+                .when_some(icon, |button, icon| button.icon(icon))
+                .info()
+                .on_click(move |_, _, cx| cx.open_url(&url))
+        };
+        let links = h_flex()
+            .gap_1()
+            .flex_wrap()
+            .child(install_button)
+            .when_some(project.links.website(), |this, url| {
+                this.child(link("website", t::curseforge::name().into(), Some(PandoraIcon::ExternalLink), url))
+            })
+            .when_some(project.links.source(), |this, url| {
+                this.child(link(
+                    "source",
+                    t::instance::content::links::source().into(),
+                    Some(PandoraIcon::CodeXml),
+                    url,
+                ))
+            })
+            .when_some(project.links.issues(), |this, url| {
+                this.child(link("issues", t::instance::content::links::issues().into(), Some(PandoraIcon::Bug), url))
+            })
+            .when_some(project.links.wiki(), |this, url| {
+                this.child(link("wiki", t::instance::content::links::wiki().into(), None, url))
+            });
 
-                Button::new("install_project")
-                    .label(primary_action.text())
-                    .icon(primary_action.icon())
-                    .with_variant(primary_action.button_variant())
-                    .my_auto()
-                    .px_6()
-                    .on_click({
-                        let project = project.clone();
-                        move |_, window, cx| {
-                            let project_type = project.class_id
-                                .map(CurseforgeClassId::from_u32)
-                                .unwrap_or_default();
+        let info = h_flex()
+            .gap_4()
+            .text_sm()
+            .when_some(game_versions(&project), |this, versions| {
+                this.child(h_flex().gap_1().child(PandoraIcon::Layers).child(versions))
+            })
+            .children(loaders(&project).into_iter().map(|loader| div().child(loader)));
 
-                            if project_type == CurseforgeClassId::Other {
-                                window.push_notification(
-                                    (NotificationType::Error, t::instance::content::install::unknown_type()),
-                                    cx,
-                                );
-                                return;
-                            }
+        let has_gallery = !project.screenshots.is_empty();
+        let active_tab = if has_gallery { self.active_tab } else { 0 };
+        let tabs = TabBar::new("content_tabs")
+            .underline()
+            .selected_index(active_tab)
+            .on_click(cx.listener(|page, selected: &usize, _, cx| {
+                page.active_tab = *selected;
+                cx.notify();
+            }))
+            .child(Tab::new().label(t::instance::content::tabs::description()))
+            .when(has_gallery, |this| this.child(Tab::new().label(t::instance::content::tabs::gallery())));
 
-                            match primary_action {
-                                PrimaryAction::Install | PrimaryAction::Reinstall => {
-                                    crate::modals::curseforge_install::open_for_project(
-                                        &project,
-                                        install_for,
-                                        &data,
-                                        window,
-                                        cx,
-                                    );
-                                },
-                                PrimaryAction::InstallLatest => {
-                                    let Some(install_for) = install_for else {
-                                        window.push_notification((NotificationType::Error, t::instance::unable_to_find()), cx);
-                                        return;
-                                    };
-
-                                    let Some(entry) = data.instances.read(cx).entries.get(&install_for) else {
-                                        window.push_notification((NotificationType::Error, t::instance::unable_to_find()), cx);
-                                        return;
-                                    };
-
-                                    let instance = entry.read(cx);
-                                    let loader = instance.configuration.loader;
-                                    let minecraft_version = instance.configuration.minecraft_version;
-
-                                    use bridge::install::{ContentDownload, ContentInstall, ContentInstallFile, InstallTarget};
-                                    use schema::content::{ContentInstallReason, ContentSource};
-
-                                    let content_install = ContentInstall {
-                                        target: InstallTarget::Instance(instance.id),
-                                        loader,
-                                        minecraft_version,
-                                        servers: [].into(),
-                                        files: [
-                                            ContentInstallFile {
-                                                replace_old: None,
-                                                path: bridge::install::ContentInstallPath::Automatic,
-                                                download: ContentDownload::Curseforge {
-                                                    project_id: project.id,
-                                                    install_dependencies: true,
-                                                },
-                                                content_source: ContentSource::CurseforgeProject {
-                                                    project_id: project.id,
-                                                },
-                                                reason: ContentInstallReason::Standalone,
-                                            }
-                                        ].into(),
-                                    };
-
-                                    crate::root::start_install(content_install, &data.backend_handle, window, cx);
-                                },
-                                PrimaryAction::CheckForUpdates => {
-                                    let Some(install_for) = install_for else {
-                                        return;
-                                    };
-
-                                    let modal_action = ModalAction::default();
-                                    data.backend_handle.send(MessageToBackend::UpdateCheck {
-                                        instance: install_for,
-                                        modal_action: modal_action.clone(),
-                                    });
-                                    crate::modals::generic::show_notification(window, cx,
-                                        t::instance::content::update::check::error().into(), modal_action);
-                                },
-                                PrimaryAction::ErrorCheckingForUpdates | PrimaryAction::UpToDate => {},
-                                PrimaryAction::Update(ref ids) => {
-                                    let Some(install_for) = install_for else {
-                                        return;
-                                    };
-
-                                    for id in ids {
-                                        let modal_action = ModalAction::default();
-                                        data.backend_handle.send(MessageToBackend::UpdateContent {
-                                            instance: install_for,
-                                            content_id: *id,
-                                            modal_action: modal_action.clone(),
-                                        });
-                                        crate::modals::generic::show_notification(window, cx,
-                                            t::instance::content::update::error().into(), modal_action);
-                                    }
-                                },
-                            }
-
-                            let _ = project_name;
-                        }
-                    })
-                    .into_any_element()
-            };
-            link_row = link_row.child(install_button);
-
-            link_row = link_row.child(
-                Button::new("curseforge_web")
-                    .label(t::curseforge::name())
-                    .icon(PandoraIcon::ExternalLink)
-                    .info()
-                    .on_click({
-                        let url = project.links.website_url.clone();
-                        move |_, _, cx| {
-                            if !url.is_empty() {
-                                cx.open_url(&url);
-                            }
-                        }
-                    }),
-            );
-
-            if let Some(url) = &project.links.source_url {
-                let url = url.clone();
-                link_row = link_row.child(
-                    Button::new("source")
-                        .label(t::instance::content::links::source())
-                        .icon(PandoraIcon::CodeXml)
-                        .info()
-                        .on_click(move |_, _, cx| { cx.open_url(&url); }),
-                );
-            }
-            if let Some(url) = &project.links.issues_url {
-                let url = url.clone();
-                link_row = link_row.child(
-                    Button::new("issues")
-                        .label(t::instance::content::links::issues())
-                        .icon(PandoraIcon::Bug)
-                        .info()
-                        .on_click(move |_, _, cx| { cx.open_url(&url); }),
-                );
-            }
-            if let Some(url) = &project.links.wiki_url {
-                let url = url.clone();
-                link_row = link_row.child(
-                    Button::new("wiki")
-                        .label(t::instance::content::links::wiki())
-                        .icon(PandoraIcon::BookOpen)
-                        .info()
-                        .on_click(move |_, _, cx| { cx.open_url(&url); }),
-                );
-            }
-
-            let authors_el: Option<AnyElement> = if project.authors.is_empty() {
-                None
-            } else {
-                let text = project.authors.iter()
-                    .map(|author| author.name.as_ref())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                Some(h_flex()
-                    .gap_1()
-                    .text_sm()
-                    .child(PandoraIcon::CircleUser)
-                    .child(text)
-                    .into_any_element())
-            };
-
-            let mut game_versions: Vec<&str> = project.latest_files_indexes.iter()
-                .map(|index| index.game_version.as_str())
-                .collect();
-            game_versions.sort_unstable();
-            game_versions.dedup();
-            let versions_el: Option<AnyElement> = if game_versions.is_empty() {
-                None
-            } else {
-                let text = if game_versions.len() <= 5 {
-                    game_versions.join(", ")
-                } else {
-                    format!("{} – {} ({})", game_versions.first().copied().unwrap_or_default(), game_versions.last().copied().unwrap_or_default(), game_versions.len())
-                };
-                Some(h_flex()
-                    .gap_1()
-                    .text_sm()
-                    .child(PandoraIcon::Layers)
-                    .child(text)
-                    .into_any_element())
-            };
-
-            let mut loaders: Vec<&'static str> = project.latest_files_indexes.iter()
-                .filter_map(|index| index.mod_loader)
-                .map(|loader| CurseforgeModLoaderType::from_u32(loader).pretty_name())
-                .collect();
-            loaders.sort_unstable();
-            loaders.dedup();
-            let loaders_el: Option<AnyElement> = if loaders.is_empty() {
-                None
-            } else {
-                Some(h_flex()
-                    .gap_1()
-                    .text_sm()
-                    .children(loaders.into_iter().map(|loader| {
-                        h_flex().gap_1().child(loader).into_any_element()
-                    }))
-                    .into_any_element())
-            };
-
-            let info_el: AnyElement = h_flex().gap_4()
-                .when_some(authors_el, |this, el| this.child(el))
-                .when_some(versions_el, |this, el| this.child(el))
-                .when_some(loaders_el, |this, el| this.child(el))
-                .into_any_element();
-
-            let gallery: Option<&[schema::curseforge::CurseforgeModAsset]> = {
-                let s: &[schema::curseforge::CurseforgeModAsset] = project.screenshots.as_ref();
-                if s.is_empty() { None } else { Some(s) }
-            };
-            let active_tab = if self.active_tab == 1 && gallery.is_some() { 1 } else { 0 };
-            let tabs_el: AnyElement = TabBar::new("content_tabs").underline()
-                .selected_index(active_tab)
-                .on_click(cx.listener(|this, selected_index: &usize, _window, cx| {
-                    this.active_tab = *selected_index;
-                    cx.notify();
-                }))
-                .child(Tab::new().label(t::instance::content::tabs::description()))
-                .when(gallery.is_some(), |this| {
-                    this.child(Tab::new().label(t::instance::content::tabs::gallery()))
-                })
-                .into_any_element();
-
-            let body_el: AnyElement = if active_tab == 1 {
-                v_flex()
-                    .mt_2().pt_2()
-                    .child(h_flex()
-                        .flex_wrap()
-                        .gap_3()
-                        .children(gallery.into_iter().flatten().enumerate().map(|(idx, img)| {
-                            v_flex().rounded_lg().h_80()
-                                .child(gpui::img(SharedUri::from(img.url.as_deref().unwrap_or_default()))
-                                    .w_full()
-                                    .h_72()
-                                    .cursor_pointer()
-                                    .rounded_t_lg()
-                                    .id(("gallery_img", idx))
-                                    .on_click({
-                                        let url = img.url.clone().unwrap_or_default();
-                                        move |_, _, cx| { cx.open_url(&url); }
-                                    }))
-                                .child(v_flex().p_1().max_w_full().min_w_0()
-                                    .child(div().text_sm().child(SharedString::new(img.title.as_deref().unwrap_or_default())))
-                                )
-                        })))
-                    .into_any_element()
-            } else if let Some(description) = &self.description && !description.is_empty() {
-                v_flex()
-                    .child(TextView::html("cf_description", description.to_string()).gap_4())
-                    .into_any_element()
-            } else if let Some(description_error) = &self.description_error {
-                v_flex()
-                    .mt_2().pt_2()
-                    .child(ErrorAlert::new(
-                        t::instance::content::error_loading().into(),
-                        description_error.clone(),
-                    ))
-                    .into_any_element()
-            } else if self.description.is_some() {
-                v_flex()
-                    .mt_2().pt_2()
-                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child(t::instance::content::no_description()))
-                    .into_any_element()
-            } else {
-                v_flex()
-                    .mt_2().pt_2()
-                    .child(Skeleton::new().h_6().w_full().rounded_md())
-                    .child(Skeleton::new().h_6().w_full().rounded_md())
-                    .child(Skeleton::new().h_6().w_64().rounded_md())
-                    .into_any_element()
-            };
-
-            v_flex().p_4().gap_3().w_full()
-                .child(h_flex().gap_4()
-                    .child(icon.rounded_lg().size_24().min_w_24().min_h_24())
-                    .child(v_flex().w_full().line_height(relative(1.1)).gap_2()
-                        .child(div().text_xl().overflow_hidden().child(SharedString::new(project.name.to_string())))
-                        .child(div().max_w(rems(40.0)).min_w_0().child(project.summary.clone().unwrap_or_default().to_string()))
-                        .child(info_bar))
-                )
-                .child(link_row)
-                .child(info_el)
-                .child(tabs_el)
-                .child(body_el)
-                .into_any_element()
-        } else {
-            v_flex().p_4().gap_3().w_full()
-                .child(h_flex().gap_4()
-                    .child(Skeleton::new().rounded_lg().size_24().min_w_24().min_h_24())
-                    .child(v_flex().w_full()
-                        .child(h_flex().gap_4().mr_4().justify_between()
-                            .child(v_flex().w_full().gap_2().mr_auto()
-                                .child(Skeleton::new().h_6())
-                                .child(Skeleton::new().h_12())
-                            )
-                            .child(Skeleton::new().h_12().w_32().rounded_md())
+        let body = if active_tab == 1 {
+            h_flex()
+                .flex_wrap()
+                .gap_3()
+                .pt_2()
+                .children(project.screenshots.iter().enumerate().map(|(index, screenshot)| {
+                    let url = screenshot.url.to_string();
+                    v_flex()
+                        .rounded_lg()
+                        .h_80()
+                        .child(
+                            gpui::img(SharedUri::from(screenshot.url.clone()))
+                                .id(("screenshot", index))
+                                .w_full()
+                                .h_72()
+                                .rounded_t_lg()
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
                         )
-                        .child(Skeleton::new().h_6().w_full().rounded_md())
-                    )
-                )
-                .child(Skeleton::new().h_6().w_64().rounded_md())
-                .child(Skeleton::new().h_6().w_64().rounded_lg())
-                .child(Skeleton::new().h_6().w_64().rounded_md())
+                        .child(
+                            div()
+                                .p_1()
+                                .text_sm()
+                                .child(SharedString::new(screenshot.title.as_deref().unwrap_or_default())),
+                        )
+                }))
+                .into_any_element()
+        } else if let Some(description) = self.description.as_ref().filter(|description| !description.is_empty()) {
+            TextView::html("project_description", description.to_string()).into_any_element()
+        } else if let Some(description_error) = &self.description_error {
+            div()
+                .pt_2()
+                .child(ErrorAlert::new(t::instance::content::error_loading().into(), description_error.clone()))
+                .into_any_element()
+        } else if !hit.summary.is_empty() {
+            div().pt_2().child(SharedString::new(hit.summary.clone())).into_any_element()
+        } else {
+            div()
+                .pt_2()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(t::instance::content::no_description())
                 .into_any_element()
         };
 
-        content
+        v_flex()
+            .p_4()
+            .gap_3()
+            .w_full()
+            .child(
+                h_flex().gap_4().child(icon.rounded_lg().size_24().min_w_24().min_h_24()).child(
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .line_height(relative(1.1))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_end()
+                                .child(div().text_xl().child(SharedString::new(hit.name.clone())))
+                                .when(!authors.is_empty(), |this| {
+                                    this.child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(t::instance::content::by(&authors)),
+                                    )
+                                }),
+                        )
+                        .child(div().max_w(rems(40.0)).child(SharedString::new(hit.summary.clone())))
+                        .child(stats),
+                ),
+            )
+            .child(links)
+            .child(info)
+            .child(tabs)
+            .child(body)
+            .into_any_element()
     }
+}
+
+/// The Minecraft versions the project has files for, newest first as CurseForge lists them.
+fn game_versions(project: &CurseforgeModDetails) -> Option<SharedString> {
+    let mut versions: Vec<Ustr> = Vec::new();
+    for index in project.hit.latest_files_indexes.iter() {
+        if !versions.contains(&index.game_version) {
+            versions.push(index.game_version);
+        }
+    }
+    match versions.len() {
+        0 => None,
+        1..=5 => Some(versions.iter().map(|version| version.as_str()).collect::<Vec<_>>().join(", ").into()),
+        count => Some(t::modrinth::versions::range(versions[count - 1].as_str(), versions[0].as_str(), count).into()),
+    }
+}
+
+fn loaders(project: &CurseforgeModDetails) -> Vec<&'static str> {
+    let mut loaders = Vec::new();
+    for index in project.hit.latest_files_indexes.iter() {
+        let loader = CurseforgeModLoaderType::from_u32(index.mod_loader.unwrap_or(0));
+        if loader != CurseforgeModLoaderType::Any && !loaders.contains(&loader.pretty_name()) {
+            loaders.push(loader.pretty_name());
+        }
+    }
+    loaders
+}
+
+fn loading_skeleton() -> impl IntoElement {
+    v_flex()
+        .p_4()
+        .gap_3()
+        .w_full()
+        .child(
+            h_flex()
+                .gap_4()
+                .child(Skeleton::new().rounded_lg().size_24().min_w_24().min_h_24())
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(Skeleton::new().h_6().w_64())
+                        .child(Skeleton::new().h_12())
+                        .child(Skeleton::new().h_6().w_32()),
+                ),
+        )
+        .child(Skeleton::new().h_8().w_64().rounded_md())
+        .child(Skeleton::new().h_6().w_64().rounded_md())
 }

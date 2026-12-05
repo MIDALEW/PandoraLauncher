@@ -1,4 +1,4 @@
-use image::{GenericImageView, ImageFormat, Pixel, RgbaImage};
+use image::{DynamicImage, GenericImageView, ImageFormat, Pixel, RgbaImage};
 use schema::minecraft_profile::SkinVariant;
 
 #[derive(Clone, Copy, Debug)]
@@ -31,6 +31,29 @@ impl Mat3 {
     fn rotation_x(rx: f64) -> Self {
         let (sx, cx) = rx.sin_cos();
         Self([[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]])
+    }
+
+    fn rotation_y(ry: f64) -> Self {
+        let (sy, cy) = ry.sin_cos();
+        Self([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]])
+    }
+
+    fn rotation_z(rz: f64) -> Self {
+        let (sz, cz) = rz.sin_cos();
+        Self([[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]])
+    }
+
+    /// `self` applied after `other`.
+    fn then_after(&self, other: &Mat3) -> Mat3 {
+        let a = &self.0;
+        let b = &other.0;
+        let mut out = [[0.0; 3]; 3];
+        for row in 0..3 {
+            for col in 0..3 {
+                out[row][col] = a[row][0] * b[0][col] + a[row][1] * b[1][col] + a[row][2] * b[2][col];
+            }
+        }
+        Mat3(out)
     }
 
     fn transform(&self, v: V3) -> V3 {
@@ -70,19 +93,19 @@ pub enum BodyPartType {
     RightLegOverlay,
     LeftLegOverlay,
     Cape,
+    /// The name floating over the head. Flat, and drawn from both sides, so it turns with the
+    /// player and reads backwards from behind.
+    Nameplate,
 }
 
 impl BodyPartType {
     pub const fn inflate(self) -> f64 {
         match self {
-            Self::HeadOverlay |
-                Self::RightArmOverlay |
-                Self::LeftArmOverlay |
-                Self::RightLegOverlay |
-                Self::LeftLegOverlay =>
-            {
-                0.25
-            },
+            Self::HeadOverlay
+            | Self::RightArmOverlay
+            | Self::LeftArmOverlay
+            | Self::RightLegOverlay
+            | Self::LeftLegOverlay => 0.25,
             Self::BodyOverlay => 0.24,
             _ => 0.0,
         }
@@ -90,46 +113,26 @@ impl BodyPartType {
 
     pub const fn allow_transparency(self) -> bool {
         match self {
-            Self::HeadOverlay |
-                Self::RightArmOverlay |
-                Self::LeftArmOverlay |
-                Self::RightLegOverlay |
-                Self::LeftLegOverlay |
-                Self::BodyOverlay =>
-            {
-                true
-            },
+            Self::HeadOverlay
+            | Self::RightArmOverlay
+            | Self::LeftArmOverlay
+            | Self::RightLegOverlay
+            | Self::LeftLegOverlay
+            | Self::BodyOverlay
+            | Self::Nameplate => true,
             _ => false,
         }
     }
 
     pub const fn sway_time_mult(self) -> f64 {
-        if let Self::Cape = self {
-            1.0
-        } else {
-            4.0
-        }
+        if let Self::Cape = self { 1.0 } else { 4.0 }
     }
 
     pub const fn sway_strength(self) -> f64 {
         match self {
-            Self::RightArm |
-                Self::RightArmOverlay |
-                Self::LeftLeg |
-                Self::LeftLegOverlay =>
-            {
-                1.0
-            },
-            Self::LeftArm |
-                Self::LeftArmOverlay |
-                Self::RightLeg |
-                Self::RightLegOverlay =>
-            {
-                -1.0
-            },
-            Self::Cape => {
-                0.25
-            },
+            Self::RightArm | Self::RightArmOverlay | Self::LeftLeg | Self::LeftLegOverlay => 1.0,
+            Self::LeftArm | Self::LeftArmOverlay | Self::RightLeg | Self::RightLegOverlay => -1.0,
+            Self::Cape => 0.25,
             _ => 0.0,
         }
     }
@@ -141,6 +144,94 @@ impl BodyPartType {
             0.0
         }
     }
+}
+
+/// A standing pose layered over the model, so it can be animated while idle.
+///
+/// The default is the model's usual pose, so callers that don't animate pass that.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IdlePose {
+    /// Degrees the head is tilted back; positive looks up.
+    pub head_pitch: f64,
+    /// Degrees the head is turned; positive turns it to the player's left.
+    pub head_yaw: f64,
+    /// Degrees each arm hangs out from the body.
+    pub arm_roll: f64,
+    /// Degrees the right arm swings forward, and the left arm back.
+    pub arm_swing: f64,
+    /// How far the chest has risen, in skin pixels. The head, arms and cape rise with it while
+    /// the legs stay put, so the body stretches rather than leaving a gap at the hips.
+    pub breath: f64,
+}
+
+impl IdlePose {
+    /// Moves a vertex of `part` into this pose. Returns the rotation the part's normals need.
+    fn transform(&self, part: BodyPartType, vert: V3) -> V3 {
+        match self.part_transform(part) {
+            PartTransform::None => vert,
+            PartTransform::Rotate { rotation, pivot } => {
+                let mut v = rotation.transform_with_offset(vert, pivot);
+                v.y += self.breath;
+                v
+            },
+            PartTransform::Stretch { bottom, height } => {
+                V3::new(vert.x, bottom + (vert.y - bottom) * (height + self.breath) / height, vert.z)
+            },
+            PartTransform::Rise => V3::new(vert.x, vert.y + self.breath, vert.z),
+        }
+    }
+
+    fn part_transform(&self, part: BodyPartType) -> PartTransform {
+        use BodyPartType::*;
+        match part {
+            Head | HeadOverlay => {
+                // Pitch in the head's own frame, then turn it, so looking up stays looking up
+                // whichever way the head is facing
+                let rotation = Mat3::rotation_y(self.head_yaw.to_radians())
+                    .then_after(&Mat3::rotation_x(-self.head_pitch.to_radians()));
+                PartTransform::Rotate {
+                    rotation,
+                    pivot: V3::new(0.0, 8.0, 0.0),
+                }
+            },
+            RightArm | RightArmOverlay => PartTransform::Rotate {
+                rotation: Mat3::rotation_z(-self.arm_roll.to_radians())
+                    .then_after(&Mat3::rotation_x(-self.arm_swing.to_radians())),
+                pivot: V3::new(-5.0, 6.0, 0.0),
+            },
+            LeftArm | LeftArmOverlay => PartTransform::Rotate {
+                rotation: Mat3::rotation_z(self.arm_roll.to_radians())
+                    .then_after(&Mat3::rotation_x(self.arm_swing.to_radians())),
+                pivot: V3::new(5.0, 6.0, 0.0),
+            },
+            Body | BodyOverlay => PartTransform::Stretch {
+                bottom: -4.0,
+                height: 12.0,
+            },
+            Cape | Nameplate => PartTransform::Rise,
+            RightLeg | LeftLeg | RightLegOverlay | LeftLegOverlay => PartTransform::None,
+        }
+    }
+
+    fn normal_rotation(&self, part: BodyPartType) -> Option<Mat3> {
+        match self.part_transform(part) {
+            PartTransform::Rotate { rotation, .. } => Some(rotation),
+            _ => None,
+        }
+    }
+}
+
+enum PartTransform {
+    None,
+    Rotate {
+        rotation: Mat3,
+        pivot: V3,
+    },
+    Stretch {
+        bottom: f64,
+        height: f64,
+    },
+    Rise,
 }
 
 struct BodyPartDef {
@@ -189,7 +280,8 @@ impl BodyPartDef {
                 ],
                 normal: V3::new(0.0, 0.0, 1.0),
                 allow_transparency,
-            }.flip_uv_horz(flip_x),
+            }
+            .flip_uv_horz(flip_x),
             // Back face (-Z) – texture at (tx+2d+w, ty+d) size w×h
             Quad {
                 verts: [
@@ -206,7 +298,8 @@ impl BodyPartDef {
                 ],
                 normal: V3::new(0.0, 0.0, -1.0),
                 allow_transparency,
-            }.flip_uv_horz(flip_x),
+            }
+            .flip_uv_horz(flip_x),
             // Right face (-X, player's right) – texture at (tx, ty+d) size d×h
             Quad {
                 verts: [
@@ -215,15 +308,11 @@ impl BodyPartDef {
                     V3::new(x0, y0, z0),
                     V3::new(x0, y0, z1),
                 ],
-                uvs: [
-                    (tx + d, ty + d),
-                    (tx, ty + d),
-                    (tx, ty + d + h),
-                    (tx + d, ty + d + h)
-                ],
+                uvs: [(tx + d, ty + d), (tx, ty + d), (tx, ty + d + h), (tx + d, ty + d + h)],
                 normal: V3::new(-1.0, 0.0, 0.0),
                 allow_transparency,
-            }.flip_uv_horz(flip_z),
+            }
+            .flip_uv_horz(flip_z),
             // Left face (+X, player's left) – texture at (tx+d+w, ty+d) size d×h
             Quad {
                 verts: [
@@ -240,7 +329,8 @@ impl BodyPartDef {
                 ],
                 normal: V3::new(1.0, 0.0, 0.0),
                 allow_transparency,
-            }.flip_uv_horz(flip_z),
+            }
+            .flip_uv_horz(flip_z),
             // Top face (+Y) – texture at (tx+d, ty) size w×d
             Quad {
                 verts: [
@@ -249,15 +339,12 @@ impl BodyPartDef {
                     V3::new(x1, y1, z1),
                     V3::new(x0, y1, z1),
                 ],
-                uvs: [
-                    (tx + d, ty),
-                    (tx + d + w, ty),
-                    (tx + d + w, ty + d),
-                    (tx + d, ty + d)
-                ],
+                uvs: [(tx + d, ty), (tx + d + w, ty), (tx + d + w, ty + d), (tx + d, ty + d)],
                 normal: V3::new(0.0, 1.0, 0.0),
                 allow_transparency,
-            }.flip_uv_horz(flip_x).flip_uv_vert(flip_z),
+            }
+            .flip_uv_horz(flip_x)
+            .flip_uv_vert(flip_z),
             // Bottom face (-Y) – texture at (tx+d+w, ty) size w×d
             Quad {
                 verts: [
@@ -274,7 +361,9 @@ impl BodyPartDef {
                 ],
                 normal: V3::new(0.0, -1.0, 0.0),
                 allow_transparency,
-            }.flip_uv_horz(flip_x).flip_uv_vert(flip_z),
+            }
+            .flip_uv_horz(flip_x)
+            .flip_uv_vert(flip_z),
         ];
 
         if flip_x {
@@ -291,28 +380,50 @@ impl BodyPartDef {
         quads
     }
 
-    fn add_projected_quads(&self, projected_quads: &mut Vec<ProjectedQuad>, rot: &Mat3, light0: V3, light1: V3, sway_progress: f64) {
+    fn add_projected_quads(
+        &self,
+        projected_quads: &mut Vec<ProjectedQuad>,
+        rot: &Mat3,
+        light0: V3,
+        light1: V3,
+        sway_progress: f64,
+        pose: &IdlePose,
+    ) {
         let mut quads = self.to_quads();
         let sway_strength = self.part_type.sway_strength();
         let sway_time_mult = self.part_type.sway_time_mult();
         let pitch_offset = self.part_type.pitch_offset();
 
-        let pitch = -15.0_f64.to_radians() * sway_strength * (sway_progress * std::f64::consts::TAU * sway_time_mult).sin() + pitch_offset;
+        let pitch =
+            -15.0_f64.to_radians() * sway_strength * (sway_progress * std::f64::consts::TAU * sway_time_mult).sin()
+                + pitch_offset;
 
         if pitch != 0.0 {
             let transform = Mat3::rotation_x(pitch);
             for quad in &mut quads {
                 let pivot = self.pivot.unwrap_or_else(|| {
                     V3::new(
-                        self.min.x/2.0 + self.max.x/2.0,
-                        self.min.y/2.0 + self.max.y/2.0,
-                        self.min.z/2.0 + self.max.z/2.0,
+                        self.min.x / 2.0 + self.max.x / 2.0,
+                        self.min.y / 2.0 + self.max.y / 2.0,
+                        self.min.z / 2.0 + self.max.z / 2.0,
                     )
                 });
                 for vert in &mut quad.verts {
                     *vert = transform.transform_with_offset(*vert, pivot);
-                };
+                }
                 quad.normal = transform.transform(quad.normal);
+            }
+        }
+
+        if *pose != IdlePose::default() {
+            let normal_rotation = pose.normal_rotation(self.part_type);
+            for quad in &mut quads {
+                for vert in &mut quad.verts {
+                    *vert = pose.transform(self.part_type, *vert);
+                }
+                if let Some(rotation) = &normal_rotation {
+                    quad.normal = rotation.transform(quad.normal);
+                }
             }
         }
 
@@ -353,7 +464,7 @@ impl BodyPartDef {
                 avg_z,
                 allow_transparency: quad.allow_transparency,
                 shade,
-                part_type: self.part_type
+                part_type: self.part_type,
             });
         }
     }
@@ -733,6 +844,8 @@ fn rasterize_triangle(
     zbuf: &mut [f64],
     allow_transparency: bool,
     shade: u8,
+    uv_scale_x: f64,
+    uv_scale_y: f64,
 ) {
     let skin_w = skin.width();
     let skin_h = skin.height();
@@ -768,8 +881,8 @@ fn rasterize_triangle(
                     let u = w0 * uv0.0 + w1 * uv1.0 + w2 * uv2.0;
                     let v = w0 * uv0.1 + w1 * uv1.1 + w2 * uv2.1;
 
-                    let tx = (u.floor() as u32).min(skin_w - 1);
-                    let ty = (v.floor() as u32).min(skin_h - 1);
+                    let tx = ((u * uv_scale_x).floor() as u32).min(skin_w - 1);
+                    let ty = ((v * uv_scale_y).floor() as u32).min(skin_h - 1);
                     let mut pixel = skin.get_pixel(tx, ty);
 
                     pixel[0] = ((pixel[0] as u16 * shade as u16) / 255) as u8;
@@ -791,20 +904,45 @@ fn rasterize_triangle(
 }
 
 impl ProjectedQuad {
-    fn rasterize(
-        &self,
-        skin: &image::DynamicImage,
-        output: &mut RgbaImage,
-        zbuf: &mut [f64],
-    ) {
+    fn rasterize(&self, skin: &image::DynamicImage, output: &mut RgbaImage, zbuf: &mut [f64]) {
+        let (uv_scale_x, uv_scale_y) = if self.part_type == BodyPartType::Cape {
+            (skin.width() as f64 / 64.0, skin.height() as f64 / 32.0)
+        } else {
+            (1.0, 1.0)
+        };
+
         // Triangle 1: v0, v1, v2
-        rasterize_triangle(self.verts[0], self.verts[1], self.verts[2],
-           self.uvs[0], self.uvs[1], self.uvs[2],
-           skin, output, zbuf, self.allow_transparency, self.shade);
+        rasterize_triangle(
+            self.verts[0],
+            self.verts[1],
+            self.verts[2],
+            self.uvs[0],
+            self.uvs[1],
+            self.uvs[2],
+            skin,
+            output,
+            zbuf,
+            self.allow_transparency,
+            self.shade,
+            uv_scale_x,
+            uv_scale_y,
+        );
         // Triangle 2: v0, v2, v3
-        rasterize_triangle(self.verts[0], self.verts[2], self.verts[3],
-            self.uvs[0], self.uvs[2], self.uvs[3],
-            skin, output, zbuf, self.allow_transparency, self.shade);
+        rasterize_triangle(
+            self.verts[0],
+            self.verts[2],
+            self.verts[3],
+            self.uvs[0],
+            self.uvs[2],
+            self.uvs[3],
+            skin,
+            output,
+            zbuf,
+            self.allow_transparency,
+            self.shade,
+            uv_scale_x,
+            uv_scale_y,
+        );
     }
 }
 
@@ -815,6 +953,7 @@ fn collect_quads(
     yaw_deg: f64,
     pitch_deg: f64,
     sway_progress: f64,
+    pose: &IdlePose,
 ) -> Vec<ProjectedQuad> {
     let rot = Mat3::rotation_yx(yaw_deg.to_radians(), pitch_deg.to_radians());
 
@@ -831,7 +970,7 @@ fn collect_quads(
     let light1 = V3::new(-0.16169041669088866, 0.8084520834544432, 0.5659164584181102);
 
     for part in parts.iter() {
-        part.add_projected_quads(&mut projected_quads, &rot, light0, light1, sway_progress);
+        part.add_projected_quads(&mut projected_quads, &rot, light0, light1, sway_progress, pose);
     }
 
     if add_cape {
@@ -843,10 +982,46 @@ fn collect_quads(
             ty: 0.0,
             flip_x: false,
             part_type: BodyPartType::Cape,
-        }.add_projected_quads(&mut projected_quads, &rot, light0, light1, sway_progress);
+        }
+        .add_projected_quads(&mut projected_quads, &rot, light0, light1, sway_progress, pose);
     }
 
     projected_quads
+}
+
+fn normalize_cape_texture(image: DynamicImage) -> DynamicImage {
+    let source = image.to_rgba8();
+    let (src_w, src_h) = (source.width(), source.height());
+
+    // OptiFine capes are 46x22, or an integer scale of that. The left 22x17
+    // region is the cape; the right 24x22 region is elytra data. Preserve that
+    // layout by pasting/downsampling the OptiFine image into a normal 64x32 cape
+    // canvas instead of sampling the elytra half as cape texture.
+    if src_w % 46 == 0 {
+        let ratio = src_w / 46;
+        if ratio > 0 && src_h == 22 * ratio {
+            let mut canvas = RgbaImage::new(64 * ratio, 32 * ratio);
+            for y in 0..src_h {
+                for x in 0..src_w {
+                    canvas.put_pixel(x, y, *source.get_pixel(x, y));
+                }
+            }
+            return DynamicImage::ImageRgba8(canvas);
+        }
+    }
+
+    let mut width = 64u32;
+    let mut height = 32u32;
+    while width < src_w || height < src_h {
+        width *= 2;
+        height *= 2;
+    }
+    if width == src_w && height == src_h {
+        return DynamicImage::ImageRgba8(source);
+    }
+    let mut normalized = RgbaImage::new(width, height);
+    image::imageops::replace(&mut normalized, &source, 0, 0);
+    DynamicImage::ImageRgba8(normalized)
 }
 
 pub fn determine_skin_variant(skin_png: &[u8]) -> Option<SkinVariant> {
@@ -868,11 +1043,19 @@ pub fn render_skin_3d(
     yaw_deg: f64,
     pitch_deg: f64,
     sway_progress: f64,
+    pose: &IdlePose,
+    nameplate: Option<&str>,
     y_offset: f64,
     zoom: f64,
 ) -> Option<RgbaImage> {
     let skin = image::load_from_memory_with_format(skin_png_bytes, ImageFormat::Png).ok()?;
-    let cape = cape_png_bytes.map(|cape| image::load_from_memory_with_format(cape, ImageFormat::Png).ok()).flatten();
+    let cape = cape_png_bytes
+        .map(|cape| {
+            image::load_from_memory_with_format(cape, ImageFormat::Png)
+                .ok()
+                .map(normalize_cape_texture)
+        })
+        .flatten();
 
     let is_legacy = skin.height() == 32;
     if skin.width() != 64 {
@@ -887,7 +1070,18 @@ pub fn render_skin_3d(
         SkinVariant::Other => !is_legacy && skin.get_pixel(54, 20)[3] < 20,
     };
 
-    let mut projected_quads = collect_quads(is_legacy, is_slim, cape.is_some(), yaw_deg, pitch_deg, sway_progress);
+    let mut projected_quads =
+        collect_quads(is_legacy, is_slim, cape.is_some(), yaw_deg, pitch_deg, sway_progress, pose);
+
+    let nameplate = nameplate
+        .filter(|text| !text.is_empty())
+        .map(|text| DynamicImage::ImageRgba8(crate::pixel_font::render_nameplate(text)));
+    let mut y_offset = y_offset;
+    if let Some(texture) = &nameplate {
+        let rot = Mat3::rotation_yx(yaw_deg.to_radians(), pitch_deg.to_radians());
+        projected_quads.push(nameplate_quad(texture, &rot, pose));
+        y_offset += NAMEPLATE_CENTERING;
+    }
 
     // Sort back-to-front (painter's algorithm): smaller Z = further from camera = draw first
     projected_quads.sort_by(|a, b| a.avg_z.partial_cmp(&b.avg_z).unwrap_or(std::cmp::Ordering::Equal));
@@ -906,20 +1100,70 @@ pub fn render_skin_3d(
         for i in 0..4 {
             verts[i] = V3::new(verts[i].x * scale + offset_x, verts[i].y * scale + offset_y, verts[i].z);
         }
-        if projected_quad.part_type == BodyPartType::Cape {
-            if let Some(cape) = &cape {
-                projected_quad.rasterize(&cape, &mut output, &mut zbuf);
-            }
-        } else {
-            projected_quad.rasterize(&skin, &mut output, &mut zbuf);
+        match projected_quad.part_type {
+            BodyPartType::Cape => {
+                if let Some(cape) = &cape {
+                    projected_quad.rasterize(cape, &mut output, &mut zbuf);
+                }
+            },
+            BodyPartType::Nameplate => {
+                if let Some(texture) = &nameplate {
+                    projected_quad.rasterize(texture, &mut output, &mut zbuf);
+                }
+            },
+            _ => projected_quad.rasterize(&skin, &mut output, &mut zbuf),
         }
     }
 
     Some(output)
 }
 
+/// Skin pixels per nameplate texel, so a typical name comes out about as wide as the head.
+const NAMEPLATE_SCALE: f64 = 0.22;
+/// Where the plate's bottom edge sits: clear of the head even while it's tilted back looking up.
+const NAMEPLATE_BOTTOM: f64 = 18.5;
+/// How far the model moves down to stay centred with a plate on top of it.
+pub const NAMEPLATE_CENTERING: f64 = 2.2;
+
+/// The nameplate as a single upright quad over the head, facing the way the player does.
+fn nameplate_quad(texture: &DynamicImage, rot: &Mat3, pose: &IdlePose) -> ProjectedQuad {
+    let (texels_wide, texels_high) = (texture.width() as f64, texture.height() as f64);
+    let half_width = texels_wide * NAMEPLATE_SCALE / 2.0;
+    let top = NAMEPLATE_BOTTOM + texels_high * NAMEPLATE_SCALE;
+    let corners = [
+        V3::new(-half_width, top, 0.0),
+        V3::new(half_width, top, 0.0),
+        V3::new(half_width, NAMEPLATE_BOTTOM, 0.0),
+        V3::new(-half_width, NAMEPLATE_BOTTOM, 0.0),
+    ];
+
+    let mut verts = [V3::new(0.0, 0.0, 0.0); 4];
+    let mut avg_z = 0.0;
+    for (vert, corner) in verts.iter_mut().zip(corners) {
+        let mut projected = rot.transform(pose.transform(BodyPartType::Nameplate, corner));
+        projected.y *= -1.0; // flip for screenspace (y down)
+        avg_z += projected.z / 4.0;
+        *vert = projected;
+    }
+
+    ProjectedQuad {
+        verts,
+        uvs: [
+            (0.0, 0.0),
+            (texels_wide, 0.0),
+            (texels_wide, texels_high),
+            (0.0, texels_high),
+        ],
+        avg_z,
+        allow_transparency: true,
+        // Unlit, as in game, so it stays legible whichever way it's turned
+        shade: 255,
+        part_type: BodyPartType::Nameplate,
+    }
+}
+
 // Constants calculated by brute force
-const MAX_CAPE_ANGLE_SWAY_PROGRESS: f64 = 3.0/4.0;
+const MAX_CAPE_ANGLE_SWAY_PROGRESS: f64 = 3.0 / 4.0;
 const MAX_WIDTH_AT_ANY_ANGLE: f64 = 20.407198535851574; // yaw=60.65789523301863, pitch=0
 const MAX_HEIGHT_AT_ANY_ANGLE: f64 = 34.65183977799737; // yaw=45, pitch=20.29798422703834
 pub const ASPECT_RATIO: f64 = MAX_WIDTH_AT_ANY_ANGLE / MAX_HEIGHT_AT_ANY_ANGLE;
@@ -944,7 +1188,8 @@ pub fn brute_force_bounds() {
                 let yaw = y as f64 / yaw_acc as f64 * scale + yaw_offset;
                 let pitch = p as f64 / pitch_acc as f64 * scale + pitch_offset;
 
-                let projected_quads = collect_quads(false, true, true, yaw, pitch, MAX_CAPE_ANGLE_SWAY_PROGRESS);
+                let projected_quads =
+                    collect_quads(false, true, true, yaw, pitch, MAX_CAPE_ANGLE_SWAY_PROGRESS, &IdlePose::default());
                 let mut w = f64::MIN;
                 for quad in &projected_quads {
                     for vert in &quad.verts {
@@ -952,11 +1197,11 @@ pub fn brute_force_bounds() {
                     }
                 }
 
-                if w*2.0 > max_w {
-                    max_w = w*2.0;
+                if w * 2.0 > max_w {
+                    max_w = w * 2.0;
                     best_yaw = yaw;
                     best_pitch = pitch;
-                } else if w*2.0 == max_w && best_yaw.abs()+best_pitch.abs() > yaw.abs()+pitch.abs() {
+                } else if w * 2.0 == max_w && best_yaw.abs() + best_pitch.abs() > yaw.abs() + pitch.abs() {
                     best_yaw = yaw;
                     best_pitch = pitch;
                 }
@@ -967,8 +1212,8 @@ pub fn brute_force_bounds() {
         } else {
             scale /= 2.0;
         }
-        let new_yaw_offset = best_yaw - scale/2.0;
-        let new_pitch_offset = best_pitch - scale/2.0;
+        let new_yaw_offset = best_yaw - scale / 2.0;
+        let new_pitch_offset = best_pitch - scale / 2.0;
         if new_yaw_offset == yaw_offset || new_pitch_offset == pitch_offset {
             break;
         }
@@ -996,7 +1241,8 @@ pub fn brute_force_bounds() {
                 let yaw = y as f64 / yaw_acc as f64 * scale + yaw_offset;
                 let pitch = p as f64 / pitch_acc as f64 * scale + pitch_offset;
 
-                let projected_quads = collect_quads(false, true, true, yaw, pitch, MAX_CAPE_ANGLE_SWAY_PROGRESS);
+                let projected_quads =
+                    collect_quads(false, true, true, yaw, pitch, MAX_CAPE_ANGLE_SWAY_PROGRESS, &IdlePose::default());
                 let mut h = f64::MIN;
                 for quad in &projected_quads {
                     for vert in &quad.verts {
@@ -1004,11 +1250,11 @@ pub fn brute_force_bounds() {
                     }
                 }
 
-                if h*2.0 > max_h {
-                    max_h = h*2.0;
+                if h * 2.0 > max_h {
+                    max_h = h * 2.0;
                     best_yaw = yaw;
                     best_pitch = pitch;
-                } else if h*2.0 == max_h && best_yaw.abs()+best_pitch.abs() > yaw.abs()+pitch.abs() {
+                } else if h * 2.0 == max_h && best_yaw.abs() + best_pitch.abs() > yaw.abs() + pitch.abs() {
                     best_yaw = yaw;
                     best_pitch = pitch;
                 }
@@ -1019,8 +1265,8 @@ pub fn brute_force_bounds() {
         } else {
             scale /= 2.0;
         }
-        let new_yaw_offset = best_yaw - scale/2.0;
-        let new_pitch_offset = best_pitch - scale/2.0;
+        let new_yaw_offset = best_yaw - scale / 2.0;
+        let new_pitch_offset = best_pitch - scale / 2.0;
         if new_yaw_offset == yaw_offset || new_pitch_offset == pitch_offset {
             break;
         }
