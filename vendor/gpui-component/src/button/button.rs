@@ -635,7 +635,10 @@ impl RenderOnce for Button {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .line_height(relative(1.))
+                        // This box clips its own text, and `relative(1.)` makes it
+                        // exactly one em tall while Inter needs 1.21em of ascent and
+                        // descent, so descenders were cut off mid-glyph.
+                        .line_height(relative(1.25))
                         .child(label),
                 )
             })

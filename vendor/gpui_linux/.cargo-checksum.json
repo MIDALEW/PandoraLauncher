@@ -1,1 +1,1 @@
-{"$comment":"This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.","files":{},"package":null}
+{"$comment":"This file only protects against accidental modifications. It is not a security mechanism and does not protect against malicious changes.","files":{"src/linux/wayland/client.rs":"1ca327d90c996c56c486f33dafc00ac63744236dee099d3e0dcfb4c23d69ad84","src/linux/wayland/clipboard.rs":"e0205a8c5ef68bf7794bd0888757f0448a755fea8e9dc176c926eff0a6fe2a1e"},"package":null}
