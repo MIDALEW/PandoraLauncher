@@ -4,13 +4,13 @@ use bridge::{handle::BackendHandle, instance::InstanceID, message::MessageToBack
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Disableable, Icon, Sizable, StyledExt, WindowExt,
-    menu::{DropdownMenu, PopupMenuItem},
     alert::Alert,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     dialog::Dialog,
     h_flex,
     input::{Input, InputEvent, InputState},
+    menu::{DropdownMenu, PopupMenuItem},
     select::{Select, SelectState},
     skeleton::Skeleton,
     v_flex,
@@ -23,12 +23,12 @@ use schema::{
 
 use crate::{
     component::named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem},
-    interface_config::InterfaceConfig,
     entity::{
         instance::InstanceEntries,
         metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState},
     },
     icon::PandoraIcon,
+    interface_config::InterfaceConfig,
     pages::{instances_page::VersionList, servers_page::platform_icon},
 };
 
@@ -219,11 +219,7 @@ impl CreateServerModalState {
             server_ordering
                 .iter()
                 .position(|ordering_name| &**ordering_name == group_name.as_str())
-                .or_else(|| {
-                    instance_ordering
-                        .iter()
-                        .position(|ordering_name| &**ordering_name == group_name.as_str())
-                })
+                .or_else(|| instance_ordering.iter().position(|ordering_name| &**ordering_name == group_name.as_str()))
                 .map(|v| v + 1)
                 .unwrap_or(0)
         });

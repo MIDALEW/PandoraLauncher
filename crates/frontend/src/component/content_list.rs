@@ -290,9 +290,8 @@ impl ContentListDelegate {
         let id = self.id;
         let data = self.data.clone();
         let content_source = summary.content_source.clone();
-        let project_title: SharedString = summary.content_summary.name.clone()
-            .unwrap_or_else(|| summary.filename.clone())
-            .into();
+        let project_title: SharedString =
+            summary.content_summary.name.clone().unwrap_or_else(|| summary.filename.clone()).into();
         let content_id = summary.id;
         let element_id = summary.filename_hash;
 
@@ -375,7 +374,8 @@ impl ContentListDelegate {
             ContentSource::CurseforgeProject { .. } => t::curseforge::name(),
             _ => t::common::unknown(),
         };
-        let can_generate_metadata = matches!(&summary.content_source, ContentSource::Manual | ContentSource::ModrinthUnknown);
+        let can_generate_metadata =
+            matches!(&summary.content_source, ContentSource::Manual | ContentSource::ModrinthUnknown);
         let mut update_button = match status {
             bridge::instance::ContentUpdateStatus::Unknown | bridge::instance::ContentUpdateStatus::ManualInstall => {
                 if summary.content_source == ContentSource::Manual {
@@ -476,7 +476,8 @@ impl ContentListDelegate {
             let backend_handle = self.backend_handle.clone();
             let updating = self.updating.clone();
             update_button = Some(
-                Button::new(("generate_metadata", element_id)).icon(PandoraIcon::WandSparkles)
+                Button::new(("generate_metadata", element_id))
+                    .icon(PandoraIcon::WandSparkles)
                     .loading(is_loading)
                     .tooltip(t::instance::content::generate_metadata::tooltip())
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -498,7 +499,7 @@ impl ContentListDelegate {
                         }
 
                         crate::root::generate_metadata(id, content_ids, hashes, &updating, &backend_handle, window, cx);
-                    }))
+                    })),
             );
         }
 
@@ -754,17 +755,19 @@ impl ContentListDelegate {
                                         let datapacks = datapacks.clone();
                                         let world_path = world.level_path.clone();
                                         let backend_handle = backend_handle.clone();
-                                        menu = menu.item(PopupMenuItem::new(SharedString::new(world.title.clone())).on_click(
-                                            move |_, _, _| {
-                                                for datapack in &datapacks {
-                                                    backend_handle.send(MessageToBackend::AddDatapackToWorld {
-                                                        id: instance,
-                                                        datapack: datapack.clone(),
-                                                        world: world_path.clone(),
-                                                    });
-                                                }
-                                            },
-                                        ));
+                                        menu = menu.item(
+                                            PopupMenuItem::new(SharedString::new(world.title.clone())).on_click(
+                                                move |_, _, _| {
+                                                    for datapack in &datapacks {
+                                                        backend_handle.send(MessageToBackend::AddDatapackToWorld {
+                                                            id: instance,
+                                                            datapack: datapack.clone(),
+                                                            world: world_path.clone(),
+                                                        });
+                                                    }
+                                                },
+                                            ),
+                                        );
                                     }
                                     menu
                                 },
@@ -1171,7 +1174,11 @@ impl ContentListDelegate {
             }
         } else {
             let expanded = self.expanded.load(Ordering::Relaxed);
-            let child_offset = if expanded > 0 { self.children[expanded - 1].len() } else { 0 };
+            let child_offset = if expanded > 0 {
+                self.children[expanded - 1].len()
+            } else {
+                0
+            };
             for (index, summary) in self.content.iter().enumerate() {
                 if matches(summary) {
                     if first_row.is_none() {

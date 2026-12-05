@@ -470,15 +470,15 @@ pub fn generate_metadata(
         modal_action: modal_action.clone(),
     });
 
-    modals::generic::show_notification(window, cx, t::instance::content::generate_metadata::error().into(), modal_action);
+    modals::generic::show_notification(
+        window,
+        cx,
+        t::instance::content::generate_metadata::error().into(),
+        modal_action,
+    );
 }
 
-pub fn upload_log_file(
-    path: Arc<Path>,
-    backend_handle: &BackendHandle,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub fn upload_log_file(path: Arc<Path>, backend_handle: &BackendHandle, window: &mut Window, cx: &mut App) {
     let modal_action = ModalAction::default();
 
     backend_handle.send(MessageToBackend::UploadLogFile {

@@ -72,8 +72,47 @@ jobs:
           name: artifacts-${{ matrix.platform.os_name }}
           path: dist/*
 
+  build-arch:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    environment: production
+    steps:
+      - name: Install base tooling
+        run: pacman -Syu --noconfirm --needed base-devel git curl rustup
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-gnu
+
+      - name: Vendor dependencies
+        run: ./vendor.sh
+        shell: bash
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Run build script
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.SIGNER_SECRET_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.SIGNER_PASSWORD }}
+          PANDORA_UPDATE_PUBKEY: ${{ secrets.SIGNER_PUBLIC_KEY }}
+          GITHUB_REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+          PANDORA_DISTRIBUTION: official
+        run: ./scripts/build_arch_linux.sh ${{ github.event.inputs.version || github.ref_name }}
+        shell: bash
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-Linux-Arch-x86_64
+          path: dist/*
+
   release:
-    needs: [build]
+    needs: [build, build-arch]
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts

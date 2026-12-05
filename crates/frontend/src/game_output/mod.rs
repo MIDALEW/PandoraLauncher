@@ -634,10 +634,12 @@ impl GameOutputItem {
                             style: span.style,
                         })
                         .collect();
-                    let mapped_highlight = highlight
-                        .map(|range| prepared.display_byte(range.start)..prepared.display_byte(range.end));
+                    let mapped_highlight =
+                        highlight.map(|range| prepared.display_byte(range.start)..prepared.display_byte(range.end));
 
-                    let fragments = [LineFragment::Text { text: &prepared.display }];
+                    let fragments = [LineFragment::Text {
+                        text: &prepared.display,
+                    }];
                     let boundaries = line_wrapper.wrap_line(&fragments, wrap_width);
 
                     let mut handle_segment = |disp_from: usize, disp_to: usize| {
@@ -1352,7 +1354,9 @@ fn paint_wrapped_line(
     cx: &mut App,
 ) {
     if has_highlighted_text {
-        _ = wrapped.shaped.paint_background(line_origin, line_height, TextAlign::Left, None, window, cx);
+        _ = wrapped
+            .shaped
+            .paint_background(line_origin, line_height, TextAlign::Left, None, window, cx);
     }
     paint_selection_range(item, line_ix, &wrapped.shaped, line_origin, visible_lines, selection, window, cx);
     _ = wrapped.shaped.paint(line_origin, line_height, TextAlign::Left, None, window, cx);

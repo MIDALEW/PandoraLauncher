@@ -1034,8 +1034,8 @@ impl PrimaryAction {
                                         reason: ContentInstallReason::Standalone,
                                     }]
                                     .into(),
-                servers: Arc::new([]),
-            };
+                                    servers: Arc::new([]),
+                                };
 
                                 crate::root::start_install(content_install, &data.backend_handle, window, cx);
                             },
@@ -1060,8 +1060,8 @@ impl PrimaryAction {
                             reason: ContentInstallReason::Standalone,
                         }]
                         .into(),
-                servers: Arc::new([]),
-            };
+                        servers: Arc::new([]),
+                    };
 
                     crate::root::start_install(content_install, &data.backend_handle, window, cx);
                 },
@@ -1197,7 +1197,10 @@ impl Render for CurseforgeSearchPage {
                 selection_button("shaders", filter_project_type == CurseforgeClassId::Shader)
                     .label(t::instance::content::shaders()),
             )
-            .child(selection_button("datapacks", filter_project_type == CurseforgeClassId::Datapack).label(t::instance::content::datapacks()))
+            .child(
+                selection_button("datapacks", filter_project_type == CurseforgeClassId::Datapack)
+                    .label(t::instance::content::datapacks()),
+            )
             .on_click(cx.listener(|page, clicked: &Vec<usize>, window, cx| match clicked[0] {
                 0 => page.set_project_type(CurseforgeClassId::Mod, window, cx),
                 1 => page.set_project_type(CurseforgeClassId::BukkitPlugin, window, cx),

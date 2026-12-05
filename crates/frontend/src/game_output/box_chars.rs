@@ -464,7 +464,9 @@ mod tests {
 
     #[test]
     fn recognizes_all_block_elements_and_standard_box_drawing() {
-        for ch in ['█', '▄', '▀', '▓', '▒', '░', '▌', '▐', '▖', '▟', '╔', '═', '╗', '║', '╚', '╝', '─', '│', '┌', '┘'] {
+        for ch in [
+            '█', '▄', '▀', '▓', '▒', '░', '▌', '▐', '▖', '▟', '╔', '═', '╗', '║', '╚', '╝', '─', '│', '┌', '┘',
+        ] {
             assert!(is_supported(ch), "expected {ch:?} to be supported");
         }
         for ch in [' ', 'A', '0', '(', ')', '-', '|', '_'] {

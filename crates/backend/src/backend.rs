@@ -1665,9 +1665,7 @@ impl BackendState {
         } else {
             WatchTarget::InstancesDir
         };
-        self.file_watching
-            .write()
-            .watch_filesystem(parent_dir.to_path_buf().into(), watch_target);
+        self.file_watching.write().watch_filesystem(parent_dir.to_path_buf().into(), watch_target);
 
         let instance_dir = parent_dir.join(name);
 
@@ -1717,7 +1715,10 @@ impl BackendState {
             return;
         }
         let mut instance_state = self.instance_state.write();
-        let is_server = instance_state.instances.get(id).map_or(false, |inst| inst.configuration.get_ref().server.is_some());
+        let is_server = instance_state
+            .instances
+            .get(id)
+            .map_or(false, |inst| inst.configuration.get_ref().server.is_some());
         if instance_state.is_name_taken(name, Some(id), is_server) {
             let kind = if is_server { "server" } else { "instance" };
             self.send.send_warning(format!("Unable to rename {kind}, name is already used"));

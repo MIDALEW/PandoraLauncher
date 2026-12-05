@@ -628,7 +628,8 @@ impl Instance {
                 }
 
                 let (all_dirty, dirty_paths) = state.dirty_paths.take();
-                let skip_paths: FxHashSet<PathBuf> = this.temporary_mod_files.iter().map(|file| file.path.clone()).collect();
+                let skip_paths: FxHashSet<PathBuf> =
+                    this.temporary_mod_files.iter().map(|file| file.path.clone()).collect();
                 let future = if let Some(last) = &state.summaries
                     && !all_dirty
                 {
@@ -640,7 +641,14 @@ impl Instance {
                         let for_version = config.minecraft_version;
                         let skip_paths = skip_paths.clone();
                         tokio::task::spawn_blocking(move || {
-                            Self::load_content_dirty(dirty_paths, mod_metadata_manager, last, for_loader, for_version, skip_paths)
+                            Self::load_content_dirty(
+                                dirty_paths,
+                                mod_metadata_manager,
+                                last,
+                                for_loader,
+                                for_version,
+                                skip_paths,
+                            )
                         })
                     } else {
                         return Some(last.clone());
@@ -743,9 +751,9 @@ impl Instance {
         path: &Path,
         mod_metadata_manager: Arc<ModMetadataManager>,
         for_loader: Loader,
-    for_version: Ustr,
-    skip_paths: FxHashSet<PathBuf>,
-) -> Vec<InstanceContentSummary> {
+        for_version: Ustr,
+        skip_paths: FxHashSet<PathBuf>,
+    ) -> Vec<InstanceContentSummary> {
         log::info!("Loading all content from {:?}", path);
 
         let Ok(directory) = std::fs::read_dir(&path) else {
@@ -1571,7 +1579,10 @@ fn load_world_summary(path: &Path) -> anyhow::Result<InstanceWorldSummary> {
     })
 }
 
-pub(crate) fn add_servers_to_dat(server_dat_path: &Path, servers: &[bridge::install::InstallServer]) -> anyhow::Result<()> {
+pub(crate) fn add_servers_to_dat(
+    server_dat_path: &Path,
+    servers: &[bridge::install::InstallServer],
+) -> anyhow::Result<()> {
     if servers.is_empty() {
         return Ok(());
     }
@@ -1589,7 +1600,9 @@ pub(crate) fn add_servers_to_dat(server_dat_path: &Path, servers: &[bridge::inst
         .map(|compound| compound.find_list("servers", nbt::TAG_COMPOUND_ID).is_some())
         .unwrap_or(false);
     if !has_list {
-        nbt.as_compound_mut().context("Unable to get root compound")?.create_list("servers", nbt::TAG_COMPOUND_ID);
+        nbt.as_compound_mut()
+            .context("Unable to get root compound")?
+            .create_list("servers", nbt::TAG_COMPOUND_ID);
     }
 
     let existing: Vec<String> = if let Some(compound) = nbt.as_compound() {
@@ -1611,7 +1624,9 @@ pub(crate) fn add_servers_to_dat(server_dat_path: &Path, servers: &[bridge::inst
         }
 
         let mut root = nbt.as_compound_mut().context("Unable to get root compound")?;
-        let mut list = root.find_list_mut("servers", nbt::TAG_COMPOUND_ID).context("Unable to get servers list")?;
+        let mut list = root
+            .find_list_mut("servers", nbt::TAG_COMPOUND_ID)
+            .context("Unable to get servers list")?;
         let mut entry = list.create_compound();
         entry.insert_string("name", server.name.to_string());
         entry.insert_string("ip", server.address.to_string());

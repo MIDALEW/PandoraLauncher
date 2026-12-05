@@ -1,7 +1,14 @@
 use std::collections::HashMap;
 
 use gpui::{prelude::FluentBuilder, *};
-use gpui_component::{ActiveTheme, Theme, ThemeToken, button::{Button, ButtonVariants}, h_flex, input::{Input, InputEvent, InputState}, slider::{Slider, SliderEvent, SliderState, SliderValue}, v_flex};
+use gpui_component::{
+    ActiveTheme, Theme, ThemeToken,
+    button::{Button, ButtonVariants},
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    slider::{Slider, SliderEvent, SliderState, SliderValue},
+    v_flex,
+};
 
 use crate::{icon::PandoraIcon, interface_config::InterfaceConfig};
 
@@ -89,7 +96,8 @@ fn hsla_from_u8s(rgba: [u8; 4]) -> Hsla {
         g: rgba[1] as f32 / 255.0,
         b: rgba[2] as f32 / 255.0,
         a: rgba[3] as f32 / 255.0,
-    }.into()
+    }
+    .into()
 }
 
 fn u8s_from_hsla(color: Hsla) -> [u8; 4] {
@@ -130,16 +138,15 @@ pub struct ThemeColorsEditor {
 
 impl ThemeColorsEditor {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search_state = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t::common::search())
-        });
+        let search_state = cx.new(|cx| InputState::new(window, cx).placeholder(t::common::search()));
 
         cx.subscribe(&search_state, |this: &mut Self, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
                 this.query = this.search_state.read(cx).value().to_string();
                 cx.notify();
             }
-        }).detach();
+        })
+        .detach();
 
         Self {
             search_state,
@@ -152,7 +159,9 @@ impl Render for ThemeColorsEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = casefold::simple_fold(self.query.clone());
 
-        let matching: Vec<usize> = THEME_COLOR_NAMES.iter().enumerate()
+        let matching: Vec<usize> = THEME_COLOR_NAMES
+            .iter()
+            .enumerate()
             .filter(|(_, field)| {
                 let field = *field;
                 query.is_empty() || casefold::simple_fold(humanize(field)).contains(&*query) || field.contains(&*query)
@@ -194,10 +203,16 @@ fn render_color_row(field_ix: usize, window: &mut Window, cx: &mut Context<Theme
     // Subscribe each slider exactly once. `use_keyed_state` returns the existing entity
     // on subsequent renders; we use a separate marker keyed state to subscribe one time.
     for channel in 0..4 {
-        let subscribed = window.use_keyed_state(("theme-color-slider-subscribed", field_ix * 4 + channel), cx, |_, _| false);
+        let subscribed =
+            window.use_keyed_state(("theme-color-slider-subscribed", field_ix * 4 + channel), cx, |_, _| false);
         if !*subscribed.read(cx) {
             subscribed.update(cx, |flag, _| *flag = true);
-            let sliders_for_sub: [Entity<SliderState>; 4] = [sliders[0].clone(), sliders[1].clone(), sliders[2].clone(), sliders[3].clone()];
+            let sliders_for_sub: [Entity<SliderState>; 4] = [
+                sliders[0].clone(),
+                sliders[1].clone(),
+                sliders[2].clone(),
+                sliders[3].clone(),
+            ];
             cx.subscribe_in(&sliders[channel], window, move |_, _, event: &SliderEvent, _window, cx| {
                 if !matches!(event, SliderEvent::Change(_) | SliderEvent::Release(_)) {
                     return;
@@ -212,7 +227,8 @@ fn render_color_row(field_ix: usize, window: &mut Window, cx: &mut Context<Theme
                 InterfaceConfig::get_mut(cx).theme_color_overrides.insert(field.to_string(), rgba);
                 InterfaceConfig::apply_theme(cx, false);
                 cx.notify();
-            }).detach();
+            })
+            .detach();
         }
     }
 
@@ -231,7 +247,7 @@ fn render_color_row(field_ix: usize, window: &mut Window, cx: &mut Context<Theme
                 .items_center()
                 .child(div().text_xs().text_color(cx.theme().muted_foreground).child(CHANNELS[channel]))
                 .child(Slider::new(&sliders[channel]).w(px(72.0)))
-                .child(div().text_xs().w(px(22.0)).child(format!("{}", value)))
+                .child(div().text_xs().w(px(22.0)).child(format!("{}", value))),
         );
     }
 
@@ -239,24 +255,26 @@ fn render_color_row(field_ix: usize, window: &mut Window, cx: &mut Context<Theme
         .w_full()
         .gap_2()
         .items_center()
-        .child(div()
-            .id(("theme-color-swatch", field_ix))
-            .w(px(28.0))
-            .h(px(20.0))
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(swatch_color))
-        .child(div()
-            .w(px(150.0))
-            .text_sm()
-            .overflow_x_hidden()
-            .whitespace_nowrap()
-            .child(label))
+        .child(
+            div()
+                .id(("theme-color-swatch", field_ix))
+                .w(px(28.0))
+                .h(px(20.0))
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(swatch_color),
+        )
+        .child(div().w(px(150.0)).text_sm().overflow_x_hidden().whitespace_nowrap().child(label))
         .child(h_flex().flex_1().flex_wrap().gap_2().children(slider_elements));
 
     if overridden {
-        let sliders_for_reset: [Entity<SliderState>; 4] = [sliders[0].clone(), sliders[1].clone(), sliders[2].clone(), sliders[3].clone()];
+        let sliders_for_reset: [Entity<SliderState>; 4] = [
+            sliders[0].clone(),
+            sliders[1].clone(),
+            sliders[2].clone(),
+            sliders[3].clone(),
+        ];
         row = row.child(
             Button::new(("theme-color-reset", field_ix))
                 .ghost()
@@ -271,7 +289,7 @@ fn render_color_row(field_ix: usize, window: &mut Window, cx: &mut Context<Theme
                             state.set_value(base[channel] as f32, window, cx);
                         });
                     }
-                })
+                }),
         );
     }
 

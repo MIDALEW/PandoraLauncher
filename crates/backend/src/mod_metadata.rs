@@ -23,7 +23,17 @@ use parking_lot::{Mutex, RwLock, RwLockReadGuard};
 use rayon::iter::{IntoParallelRefIterator, ParallelExtend, ParallelIterator};
 use rc_zip_sync::EntryHandle;
 use rustc_hash::{FxHashMap, FxHashSet};
-use schema::{content::ContentSource, curseforge::{CachedCurseforgeFileInfo, CurseforgeFile, CurseforgeModpackManifestJson}, fabric_mod::{FabricModJson, Icon, Person, QuiltModJson}, forge_mod::{JarJarMetadata, McModInfo, ModsToml}, loader::Loader, modrinth::{ModrinthFile, ModrinthSideRequirement}, mrpack::ModrinthIndexJson, resourcepack::PackMcmeta, unique_bytes::UniqueBytes};
+use schema::{
+    content::ContentSource,
+    curseforge::{CachedCurseforgeFileInfo, CurseforgeFile, CurseforgeModpackManifestJson},
+    fabric_mod::{FabricModJson, Icon, Person, QuiltModJson},
+    forge_mod::{JarJarMetadata, McModInfo, ModsToml},
+    loader::Loader,
+    modrinth::{ModrinthFile, ModrinthSideRequirement},
+    mrpack::ModrinthIndexJson,
+    resourcepack::PackMcmeta,
+    unique_bytes::UniqueBytes,
+};
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeAs, serde_as};
 use sha1::{Digest, Sha1};
@@ -80,7 +90,7 @@ impl ZipMetadataFile {
             ZipMetadataFile::McModInfo => 1, // If a legacy forge mod manifest is present, that's probably the one we want
             ZipMetadataFile::FabricModJson => 0,
             ZipMetadataFile::QuiltModJson => -1, // Prefer fabric.mod.json when a Quilt mod includes both
-            ZipMetadataFile::JarJar => -1,   // Fallback
+            ZipMetadataFile::JarJar => -1,       // Fallback
             // Below the mod descriptors: a jar that is both a Fabric mod and a plugin has to stay a
             // mod, or installing it into a modded client would put it in `plugins/`. A jar with
             // both plugin descriptors also runs on Spigot, so `plugin.yml` wins.
@@ -340,10 +350,7 @@ impl ModMetadataManager {
 
     /// Whether the content file itself ships an icon, before any remote project icon is applied.
     pub fn has_embedded_icon(&self, hash: &[u8; 20]) -> bool {
-        self.by_hash
-            .read()
-            .get(hash)
-            .is_some_and(|summary| summary.png_icon.is_some())
+        self.by_hash.read().get(hash).is_some_and(|summary| summary.png_icon.is_some())
     }
 
     /// Returns `Some(force_reload)` if the icon for this key is missing or stale and hasn't been
@@ -353,10 +360,7 @@ impl ModMetadataManager {
         if entry.is_fresh() {
             return None;
         }
-        self.remote_icon_attempts
-            .lock()
-            .insert(key.clone())
-            .then_some(entry.force_reload)
+        self.remote_icon_attempts.lock().insert(key.clone()).then_some(entry.force_reload)
     }
 
     pub fn release_remote_icon_attempt(&self, key: &str) {
@@ -426,10 +430,7 @@ impl ModMetadataManager {
 
         _ = crate::fs::write_safe(&self.remote_icons_dir.join(format!("{key}.png")), &icon);
         let mut icons = self.remote_icons.write();
-        let changed = icons
-            .get(&key)
-            .and_then(|prev| prev.bytes.as_ref())
-            .is_none_or(|prev| prev != &icon);
+        let changed = icons.get(&key).and_then(|prev| prev.bytes.as_ref()).is_none_or(|prev| prev != &icon);
         icons.insert(
             key,
             CachedRemoteIcon {
@@ -687,7 +688,13 @@ impl ModMetadataManager {
         }))
     }
 
-    fn load_quilt_mod<R: rc_zip_sync::HasCursor>(self: &Arc<Self>, hash: [u8; 20], filesize: Option<u64>, archive: &rc_zip_sync::ArchiveHandle<R>, file: EntryHandle<'_, R>) -> Option<Arc<ContentSummary>> {
+    fn load_quilt_mod<R: rc_zip_sync::HasCursor>(
+        self: &Arc<Self>,
+        hash: [u8; 20],
+        filesize: Option<u64>,
+        archive: &rc_zip_sync::ArchiveHandle<R>,
+        file: EntryHandle<'_, R>,
+    ) -> Option<Arc<ContentSummary>> {
         let mut bytes = file.bytes().ok()?;
 
         // Some mods violate the JSON spec by using raw newline characters inside strings.
@@ -697,9 +704,11 @@ impl ModMetadataManager {
             }
         }
 
-        let quilt_mod_json: QuiltModJson = serde_json::from_slice(&bytes).inspect_err(|e| {
-            log::error!("Error parsing quilt.mod.json: {e}");
-        }).ok()?;
+        let quilt_mod_json: QuiltModJson = serde_json::from_slice(&bytes)
+            .inspect_err(|e| {
+                log::error!("Error parsing quilt.mod.json: {e}");
+            })
+            .ok()?;
 
         drop(file);
 
@@ -710,32 +719,36 @@ impl ModMetadataManager {
             .and_then(|metadata| metadata.name.clone())
             .unwrap_or_else(|| Arc::clone(&loader.id));
 
-        let icon = metadata
-            .and_then(|metadata| metadata.icon.as_ref())
-            .and_then(|icon| match icon {
-                Icon::Single(icon) => Some(Arc::clone(icon)),
-                Icon::Sizes(hash_map) => {
-                    const DESIRED_SIZE: usize = 64;
-                    hash_map.iter()
-                        .min_by_key(|size| size.0.abs_diff(DESIRED_SIZE))
-                        .map(|entry| Arc::clone(entry.1))
-                },
-            });
+        let icon = metadata.and_then(|metadata| metadata.icon.as_ref()).and_then(|icon| match icon {
+            Icon::Single(icon) => Some(Arc::clone(icon)),
+            Icon::Sizes(hash_map) => {
+                const DESIRED_SIZE: usize = 64;
+                hash_map
+                    .iter()
+                    .min_by_key(|size| size.0.abs_diff(DESIRED_SIZE))
+                    .map(|entry| Arc::clone(entry.1))
+            },
+        });
 
         let mut png_icon: Option<UniqueBytes> = None;
-        if let Some(icon) = icon && let Some(icon_file) = archive.by_name(&icon) {
+        if let Some(icon) = icon
+            && let Some(icon_file) = archive.by_name(&icon)
+        {
             png_icon = load_icon(icon_file);
         }
 
-        let authors = metadata.map(|metadata| {
-            let mut names: Vec<&str> = metadata.contributors.keys().map(|name| name.as_ref()).collect();
-            names.sort_unstable();
-            if names.is_empty() {
-                None
-            } else {
-                Some(format!("By {}", names.join(", ")))
-            }
-        }).flatten().unwrap_or_default();
+        let authors = metadata
+            .map(|metadata| {
+                let mut names: Vec<&str> = metadata.contributors.keys().map(|name| name.as_ref()).collect();
+                names.sort_unstable();
+                if names.is_empty() {
+                    None
+                } else {
+                    Some(format!("By {}", names.join(", ")))
+                }
+            })
+            .flatten()
+            .unwrap_or_default();
 
         Some(Arc::new(ContentSummary {
             id: Some(loader.id),
@@ -746,7 +759,7 @@ impl ModMetadataManager {
             version_str: create_version_string(&loader.version),
             rich_description: None,
             png_icon,
-            extra: ContentType::Fabric
+            extra: ContentType::Fabric,
         }))
     }
 
@@ -1956,10 +1969,7 @@ mod tests {
     }
 
     fn temp_meta_dir(name: &str) -> PathBuf {
-        let unique = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
+        let unique = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
         let dir = std::env::temp_dir().join(format!("pandora-mod-metadata-{name}-{unique}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir

@@ -13,7 +13,10 @@ use rustc_hash::FxHashMap;
 use schema::{
     assets_index::AssetsIndex,
     curseforge::{
-        CurseforgeChangelogRequest, CurseforgeChangelogResult, CurseforgeDescriptionResult, CurseforgeFingerprintRequest, CurseforgeFingerprintResponse, CurseforgeGetFilesRequest, CurseforgeGetModFilesRequest, CurseforgeGetModFilesResult, CurseforgeGetModsRequest, CurseforgeGetModsResult, CurseforgeProject, CurseforgeSearchRequest, CurseforgeSearchResult
+        CurseforgeChangelogRequest, CurseforgeChangelogResult, CurseforgeDescriptionResult,
+        CurseforgeFingerprintRequest, CurseforgeFingerprintResponse, CurseforgeGetFilesRequest,
+        CurseforgeGetModFilesRequest, CurseforgeGetModFilesResult, CurseforgeGetModsRequest, CurseforgeGetModsResult,
+        CurseforgeProject, CurseforgeSearchRequest, CurseforgeSearchResult,
     },
     fabric_launch::FabricLaunch,
     fabric_loader_manifest::FabricLoaderManifest,
@@ -21,11 +24,11 @@ use schema::{
     java_runtime_component::JavaRuntimeComponentManifest,
     java_runtimes::JavaRuntimes,
     modrinth::{
-        ModrinthChangelogRequest, ModrinthChangelogResult, ModrinthProjectRequest,
-        ModrinthProjectResult, ModrinthProjectVersion, ModrinthProjectVersionsRequest,
-        ModrinthProjectVersionsResult, ModrinthProjectsRequest, ModrinthProjectsResponse,
-        ModrinthSearchRequest, ModrinthSearchResult, ModrinthServerSearchRequest, ModrinthServerSearchResult, ModrinthVersionFileUpdateResult,
-        ModrinthVersionsFromHashesRequest, ModrinthVersionsFromHashesResponse
+        ModrinthChangelogRequest, ModrinthChangelogResult, ModrinthProjectRequest, ModrinthProjectResult,
+        ModrinthProjectVersion, ModrinthProjectVersionsRequest, ModrinthProjectVersionsResult, ModrinthProjectsRequest,
+        ModrinthProjectsResponse, ModrinthSearchRequest, ModrinthSearchResult, ModrinthServerSearchRequest,
+        ModrinthServerSearchResult, ModrinthVersionFileUpdateResult, ModrinthVersionsFromHashesRequest,
+        ModrinthVersionsFromHashesResponse,
     },
     version::MinecraftVersion,
     version_manifest::MinecraftVersionManifest,
@@ -92,8 +95,10 @@ pub struct MetadataManagerStates {
     pub(super) assets_index: HashMap<Ustr, MetaStateWrapper<AssetsIndex>>,
     pub(super) java_runtime_manifests: HashMap<Ustr, MetaStateWrapper<JavaRuntimeComponentManifest>>,
     pub(super) modrinth_search: HashMap<ModrinthSearchRequest, MetaStateWrapper<ModrinthSearchResult>>,
-    pub(super) modrinth_server_search: HashMap<ModrinthServerSearchRequest, MetaStateWrapper<ModrinthServerSearchResult>>,
-    pub(super) modrinth_project_versions: HashMap<ModrinthProjectVersionsRequest, MetaStateWrapper<ModrinthProjectVersionsResult>>,
+    pub(super) modrinth_server_search:
+        HashMap<ModrinthServerSearchRequest, MetaStateWrapper<ModrinthServerSearchResult>>,
+    pub(super) modrinth_project_versions:
+        HashMap<ModrinthProjectVersionsRequest, MetaStateWrapper<ModrinthProjectVersionsResult>>,
     pub(super) modrinth_project: HashMap<ModrinthProjectRequest, MetaStateWrapper<ModrinthProjectResult>>,
     pub(super) modrinth_projects: HashMap<ModrinthProjectsRequest, MetaStateWrapper<ModrinthProjectsResponse>>,
     pub(super) modrinth_versions: HashMap<Arc<str>, MetaStateWrapper<ModrinthProjectVersion>>,
@@ -109,7 +114,8 @@ pub struct MetadataManagerStates {
         HashMap<CurseforgeGetModFilesRequest, MetaStateWrapper<CurseforgeGetModFilesResult>>,
     pub(super) curseforge_get_files: HashMap<CurseforgeGetFilesRequest, MetaStateWrapper<CurseforgeGetModFilesResult>>,
     pub(super) curseforge_changelogs: HashMap<CurseforgeChangelogRequest, MetaStateWrapper<CurseforgeChangelogResult>>,
-    pub(super) curseforge_fingerprints: HashMap<CurseforgeFingerprintRequest, MetaStateWrapper<CurseforgeFingerprintResponse>>,
+    pub(super) curseforge_fingerprints:
+        HashMap<CurseforgeFingerprintRequest, MetaStateWrapper<CurseforgeFingerprintResponse>>,
     pub(super) curseforge_get_mods: HashMap<CurseforgeGetModsRequest, MetaStateWrapper<CurseforgeGetModsResult>>,
     pub(super) curseforge_projects: HashMap<u32, MetaStateWrapper<CurseforgeProject>>,
     pub(super) modrinth_disclosures: HashMap<

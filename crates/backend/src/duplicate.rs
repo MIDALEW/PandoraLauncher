@@ -239,7 +239,11 @@ pub async fn duplicate_instance(
             modal_action.set_finished_with_error("Unable to duplicate instance, unknown id".to_string().into());
             return;
         };
-        (instance.root_path.clone(), instance.configuration.get().minecraft_version, instance.configuration.get().server.is_some())
+        (
+            instance.root_path.clone(),
+            instance.configuration.get().minecraft_version,
+            instance.configuration.get().server.is_some(),
+        )
     };
 
     if backend.instance_state.read().is_name_taken(name, None, is_server) {

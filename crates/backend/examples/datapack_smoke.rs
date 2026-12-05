@@ -149,7 +149,12 @@ fn main() {
     };
     let files_in = |dir: &Path| -> Vec<String> {
         let mut files: Vec<String> = std::fs::read_dir(dir)
-            .map(|entries| entries.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .map(|entries| {
+                entries
+                    .filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
             .unwrap_or_default();
         files.sort();
         files
@@ -171,22 +176,34 @@ fn main() {
     let datapacks = files_in(&client_dir.join("datapacks"));
     println!("  datapacks/: {datapacks:?}");
     assert!(
-        datapacks.iter().any(|file| file.to_lowercase().starts_with("veinminer") && file.ends_with(".zip")),
+        datapacks
+            .iter()
+            .any(|file| file.to_lowercase().starts_with("veinminer") && file.ends_with(".zip")),
         "the datapack build should be in datapacks/"
     );
-    assert!(files_in(&client_dir.join("mods")).is_empty(), "no mod should have been installed: {:?}", files_in(&client_dir.join("mods")));
+    assert!(
+        files_in(&client_dir.join("mods")).is_empty(),
+        "no mod should have been installed: {:?}",
+        files_in(&client_dir.join("mods"))
+    );
 
     println!("\n== Veinminer with no loader picked (the instance's own)");
     install("install", client, VEINMINER, None);
     let mods = files_in(&client_dir.join("mods"));
     println!("  mods/: {mods:?}");
-    assert!(mods.iter().any(|file| file.contains("fabric") && file.ends_with(".jar")), "the Fabric build should be in mods/");
+    assert!(
+        mods.iter().any(|file| file.contains("fabric") && file.ends_with(".jar")),
+        "the Fabric build should be in mods/"
+    );
 
     println!("\n== Arboria, which is only a datapack");
     install("install", client, ARBORIA, None);
     let datapacks = files_in(&client_dir.join("datapacks"));
     println!("  datapacks/: {datapacks:?}");
-    assert!(datapacks.iter().any(|file| file.starts_with("arboria")), "Arboria should be in datapacks/");
+    assert!(
+        datapacks.iter().any(|file| file.starts_with("arboria")),
+        "Arboria should be in datapacks/"
+    );
     assert!(
         !files_in(&client_dir.join("resourcepacks")).iter().any(|file| file.starts_with("arboria")),
         "Arboria must not be installed as a resource pack"
@@ -200,7 +217,11 @@ fn main() {
     wait_for("datapacks folder loaded", Duration::from_secs(20), {
         let seen = seen.clone();
         Box::new(move || {
-            seen.lock().unwrap().content.get(&(client, ContentFolder::Datapacks)).is_some_and(|content| content.len() >= 2)
+            seen.lock()
+                .unwrap()
+                .content
+                .get(&(client, ContentFolder::Datapacks))
+                .is_some_and(|content| content.len() >= 2)
         })
     });
     let content = seen.lock().unwrap().content[&(client, ContentFolder::Datapacks)].clone();
@@ -216,8 +237,14 @@ fn main() {
             summary.content_source
         );
     }
-    let arboria = content.iter().find(|summary| summary.filename.starts_with("arboria")).expect("Arboria listed");
-    assert!(matches!(arboria.content_summary.extra, ContentType::Datapack), "Arboria should read as a datapack");
+    let arboria = content
+        .iter()
+        .find(|summary| summary.filename.starts_with("arboria"))
+        .expect("Arboria listed");
+    assert!(
+        matches!(arboria.content_summary.extra, ContentType::Datapack),
+        "Arboria should read as a datapack"
+    );
 
     println!("\n== add a datapack to a world");
     let world = client_dir.join("saves").join("Test World");
@@ -241,7 +268,10 @@ fn main() {
         world: world.clone().into(),
     });
     std::thread::sleep(Duration::from_secs(1));
-    assert!(!world.join("datapacks").join("not-a-datapack.zip").exists(), "a file from elsewhere was copied");
+    assert!(
+        !world.join("datapacks").join("not-a-datapack.zip").exists(),
+        "a file from elsewhere was copied"
+    );
     println!("  ok: refused");
 
     println!("\n== a Fabric server puts datapacks in its world");
@@ -262,7 +292,10 @@ fn main() {
     let server_dir = launcher_dir.join("servers").join("dp-server").join(".minecraft");
     let world_datapacks = files_in(&server_dir.join("world").join("datapacks"));
     println!("  world/datapacks/: {world_datapacks:?}");
-    assert!(world_datapacks.iter().any(|file| file.to_lowercase().starts_with("veinminer")), "the datapack should be in the world");
+    assert!(
+        world_datapacks.iter().any(|file| file.to_lowercase().starts_with("veinminer")),
+        "the datapack should be in the world"
+    );
     assert!(!server_dir.join("datapacks").exists(), "a server has no datapacks/ of its own");
 
     let errors = seen.lock().unwrap().errors.clone();

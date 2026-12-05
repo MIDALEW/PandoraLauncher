@@ -78,7 +78,11 @@ pub fn sort_game_versions<S: AsRef<str>>(versions: &mut [S]) {
         let a_is_snapshot = a.contains('w') || a.contains("pre") || a.contains("rc");
         let b_is_snapshot = b.contains('w') || b.contains("pre") || b.contains("rc");
         if a_is_snapshot != b_is_snapshot {
-            if a_is_snapshot { Ordering::Greater } else { Ordering::Less }
+            if a_is_snapshot {
+                Ordering::Greater
+            } else {
+                Ordering::Less
+            }
         } else {
             lexical_sort::natural_lexical_cmp(a, b).reverse()
         }
@@ -105,10 +109,7 @@ mod tests {
 
     #[test]
     fn the_instance_version_is_used_when_there_is_one() {
-        assert!(matches!(
-            VersionChoice::new("1.21.1", vec!["1.21", "1.21.1"], None),
-            VersionChoice::Exact
-        ));
+        assert!(matches!(VersionChoice::new("1.21.1", vec!["1.21", "1.21.1"], None), VersionChoice::Exact));
     }
 
     #[test]

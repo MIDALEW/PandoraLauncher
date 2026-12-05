@@ -47,11 +47,7 @@ impl MoveInstanceToGroupModalState {
             server_ordering
                 .iter()
                 .position(|ordering_name| &**ordering_name == group_name.as_str())
-                .or_else(|| {
-                    instance_ordering
-                        .iter()
-                        .position(|ordering_name| &**ordering_name == group_name.as_str())
-                })
+                .or_else(|| instance_ordering.iter().position(|ordering_name| &**ordering_name == group_name.as_str()))
                 .map(|v| v + 1)
                 .unwrap_or(0)
         });

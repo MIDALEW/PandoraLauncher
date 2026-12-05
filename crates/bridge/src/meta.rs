@@ -1,6 +1,20 @@
 use std::sync::Arc;
 
-use schema::{curseforge::{CurseforgeChangelogRequest, CurseforgeChangelogResult, CurseforgeDescriptionRequest, CurseforgeDescriptionResult, CurseforgeGetModFilesRequest, CurseforgeGetModFilesResult, CurseforgeProject, CurseforgeProjectRequest, CurseforgeSearchRequest, CurseforgeSearchResult}, fabric_loader_manifest::FabricLoaderManifest, forge::{ForgeMavenManifest, NeoforgeMavenManifest}, modrinth::{ModrinthChangelogRequest, ModrinthChangelogResult, ModrinthProjectRequest, ModrinthProjectResult, ModrinthProjectVersionsRequest, ModrinthProjectVersionsResult, ModrinthSearchRequest, ModrinthSearchResult, ModrinthServerSearchRequest, ModrinthServerSearchResult}, version_manifest::MinecraftVersionManifest};
+use schema::{
+    curseforge::{
+        CurseforgeChangelogRequest, CurseforgeChangelogResult, CurseforgeDescriptionRequest,
+        CurseforgeDescriptionResult, CurseforgeGetModFilesRequest, CurseforgeGetModFilesResult, CurseforgeProject,
+        CurseforgeProjectRequest, CurseforgeSearchRequest, CurseforgeSearchResult,
+    },
+    fabric_loader_manifest::FabricLoaderManifest,
+    forge::{ForgeMavenManifest, NeoforgeMavenManifest},
+    modrinth::{
+        ModrinthChangelogRequest, ModrinthChangelogResult, ModrinthProjectRequest, ModrinthProjectResult,
+        ModrinthProjectVersionsRequest, ModrinthProjectVersionsResult, ModrinthSearchRequest, ModrinthSearchResult,
+        ModrinthServerSearchRequest, ModrinthServerSearchResult,
+    },
+    version_manifest::MinecraftVersionManifest,
+};
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MetadataRequest {

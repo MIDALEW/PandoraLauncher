@@ -251,7 +251,10 @@ mod tests {
             Some(FORGIFIED_FABRIC_API_MODRINTH_ID)
         );
         assert_eq!(bridged_modrinth_dependency("AANobbMI", Loader::NeoForge, connector), None);
-        assert_eq!(bridged_modrinth_dependency(FABRIC_API_MODRINTH_ID, Loader::Fabric, EnumSet::empty()), None);
+        assert_eq!(
+            bridged_modrinth_dependency(FABRIC_API_MODRINTH_ID, Loader::Fabric, EnumSet::empty()),
+            None
+        );
         assert_eq!(
             bridged_curseforge_dependency(FABRIC_API_CURSEFORGE_ID, Loader::Forge, connector),
             Some(FORGIFIED_FABRIC_API_CURSEFORGE_ID)

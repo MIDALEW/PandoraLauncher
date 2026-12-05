@@ -8,12 +8,31 @@ use std::{
 
 use auth::{credentials::AccountCredentials, models::MinecraftAccessToken, secret::PlatformSecretStorage};
 use bridge::{
-    install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget}, instance::{ContentFolder, ContentSummary, ContentType, InstanceContentID, InstanceID}, keep_alive::KeepAlive, manual_download::ManualCurseforgeDownload, message::{AccountCapesResult, AccountSkinResult, EmbeddedOrRaw, GameOutputMsg, LogFiles, MessageToBackend, MessageToFrontend, QuickPlayLaunch}, meta::MetadataResult, modal_action::{ModalAction, ModalActionVisitUrl, ProgressTrackerFinishType}, serial::AtomicOptionSerial
+    install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget},
+    instance::{ContentFolder, ContentSummary, ContentType, InstanceContentID, InstanceID},
+    keep_alive::KeepAlive,
+    manual_download::ManualCurseforgeDownload,
+    message::{
+        AccountCapesResult, AccountSkinResult, EmbeddedOrRaw, GameOutputMsg, LogFiles, MessageToBackend,
+        MessageToFrontend, QuickPlayLaunch,
+    },
+    meta::MetadataResult,
+    modal_action::{ModalAction, ModalActionVisitUrl, ProgressTrackerFinishType},
+    serial::AtomicOptionSerial,
 };
 use futures::TryFutureExt;
-use schema::{auxiliary::AuxiliaryContentMeta, content::{ContentInstallReason, ContentSource}, curseforge::{CurseforgeGetFilesRequest, CurseforgeGetModFilesRequest}, loader::Loader, minecraft_profile::{MinecraftProfileResponse, SkinVariant}, modrinth::ModrinthLoader, quickplay::QuickplayPreset, version::{LaunchArgument, LaunchArgumentValue}};
 use rand::RngCore;
 use rustc_hash::{FxHashMap, FxHashSet};
+use schema::{
+    auxiliary::AuxiliaryContentMeta,
+    content::{ContentInstallReason, ContentSource},
+    curseforge::{CurseforgeGetFilesRequest, CurseforgeGetModFilesRequest},
+    loader::Loader,
+    minecraft_profile::{MinecraftProfileResponse, SkinVariant},
+    modrinth::ModrinthLoader,
+    quickplay::QuickplayPreset,
+    version::{LaunchArgument, LaunchArgumentValue},
+};
 use serde::{Deserialize, Serialize};
 use strum::IntoEnumIterator;
 use tokio::{
@@ -26,7 +45,28 @@ use uuid::Uuid;
 use bridge::message::PlayerLookupResult;
 
 use crate::{
-    BackendState, CachedMinecraftProfile, LoginError, account::BackendAccount, arcfactory::ArcStrFactory, fs::FolderChanges, instance::Instance, launch::{ArgumentExpansionKey, LaunchError}, log_reader, metadata::{items::{AssetsIndexMetadataItem, CurseforgeChangelogMetadataItem, CurseforgeDescriptionMetadataItem, CurseforgeGetFilesMetadataItem, CurseforgeGetModFilesMetadataItem, CurseforgeProjectItem, CurseforgeSearchMetadataItem, FabricLoaderManifestMetadataItem, ForgeInstallerMavenMetadataItem, MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem, ModrinthChangelogMetadataItem, ModrinthProjectMetadataItem, ModrinthProjectVersionsMetadataItem, ModrinthSearchMetadataItem, ModrinthServerSearchMetadataItem, ModrinthV3VersionUpdateMetadataItem, ModrinthVersionUpdateMetadataItem, MojangJavaRuntimeComponentMetadataItem, MojangJavaRuntimesMetadataItem, NeoforgeInstallerMavenMetadataItem, VersionUpdateParameters, VersionV3LoaderFields, VersionV3UpdateParameters}, manager::MetaLoadError}, mod_metadata::{ContentUpdateAction, ContentUpdateKey}, skin_manager::SkinManager
+    BackendState, CachedMinecraftProfile, LoginError,
+    account::BackendAccount,
+    arcfactory::ArcStrFactory,
+    fs::FolderChanges,
+    instance::Instance,
+    launch::{ArgumentExpansionKey, LaunchError},
+    log_reader,
+    metadata::{
+        items::{
+            AssetsIndexMetadataItem, CurseforgeChangelogMetadataItem, CurseforgeDescriptionMetadataItem,
+            CurseforgeGetFilesMetadataItem, CurseforgeGetModFilesMetadataItem, CurseforgeProjectItem,
+            CurseforgeSearchMetadataItem, FabricLoaderManifestMetadataItem, ForgeInstallerMavenMetadataItem,
+            MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem, ModrinthChangelogMetadataItem,
+            ModrinthProjectMetadataItem, ModrinthProjectVersionsMetadataItem, ModrinthSearchMetadataItem,
+            ModrinthServerSearchMetadataItem, ModrinthV3VersionUpdateMetadataItem, ModrinthVersionUpdateMetadataItem,
+            MojangJavaRuntimeComponentMetadataItem, MojangJavaRuntimesMetadataItem, NeoforgeInstallerMavenMetadataItem,
+            VersionUpdateParameters, VersionV3LoaderFields, VersionV3UpdateParameters,
+        },
+        manager::MetaLoadError,
+    },
+    mod_metadata::{ContentUpdateAction, ContentUpdateKey},
+    skin_manager::SkinManager,
 };
 
 impl BackendState {
@@ -63,7 +103,8 @@ impl BackendState {
                             (result.map(MetadataResult::ModrinthSearchResult), handle)
                         },
                         bridge::meta::MetadataRequest::ModrinthServerSearch(ref search) => {
-                            let (result, handle) = meta.fetch_with_keepalive(ModrinthServerSearchMetadataItem(search), force_reload).await;
+                            let (result, handle) =
+                                meta.fetch_with_keepalive(ModrinthServerSearchMetadataItem(search), force_reload).await;
                             (result.map(MetadataResult::ModrinthServerSearchResult), handle)
                         },
                         bridge::meta::MetadataRequest::ModrinthProjectVersions(ref project_versions) => {
@@ -102,7 +143,14 @@ impl BackendState {
                             (result.map(MetadataResult::CurseforgeChangelogResult), handle)
                         },
                         bridge::meta::MetadataRequest::CurseforgeProject(ref request) => {
-                            let (result, handle) = meta.fetch_with_keepalive(CurseforgeProjectItem { project_id: request.project_id }, force_reload).await;
+                            let (result, handle) = meta
+                                .fetch_with_keepalive(
+                                    CurseforgeProjectItem {
+                                        project_id: request.project_id,
+                                    },
+                                    force_reload,
+                                )
+                                .await;
                             (result.map(MetadataResult::CurseforgeProject), handle)
                         },
                         bridge::meta::MetadataRequest::ModrinthDisclosures(ref request) => {
@@ -116,12 +164,22 @@ impl BackendState {
                         },
                         bridge::meta::MetadataRequest::CurseforgeMod(ref request) => {
                             let (result, handle) = meta
-                                .fetch_with_keepalive(crate::metadata::items::CurseforgeModMetadataItem(request), force_reload)
+                                .fetch_with_keepalive(
+                                    crate::metadata::items::CurseforgeModMetadataItem(request),
+                                    force_reload,
+                                )
                                 .await;
                             (result.map(MetadataResult::CurseforgeModResult), handle)
                         },
                         bridge::meta::MetadataRequest::CurseforgeDescription(ref request) => {
-                            let (result, handle) = meta.fetch_with_keepalive(CurseforgeDescriptionMetadataItem { project_id: request.project_id }, force_reload).await;
+                            let (result, handle) = meta
+                                .fetch_with_keepalive(
+                                    CurseforgeDescriptionMetadataItem {
+                                        project_id: request.project_id,
+                                    },
+                                    force_reload,
+                                )
+                                .await;
                             (result.map(MetadataResult::CurseforgeDescription), handle)
                         },
                     };
@@ -183,7 +241,12 @@ impl BackendState {
                 tokio::task::spawn(Instance::reorder_servers(self.clone(), id, from_index, to_index));
             },
             MessageToBackend::AddServer { id, name, address } => {
-                let server_dat_path = self.instance_state.read().instances.get(id).map(|instance| instance.server_dat_path.clone());
+                let server_dat_path = self
+                    .instance_state
+                    .read()
+                    .instances
+                    .get(id)
+                    .map(|instance| instance.server_dat_path.clone());
                 if let Some(server_dat_path) = server_dat_path {
                     tokio::task::spawn_blocking(move || {
                         let servers = [bridge::install::InstallServer { name, address }];
@@ -667,12 +730,23 @@ impl BackendState {
                     this.create_manual_curseforge_download_session(files).await;
                 });
             },
-            MessageToBackend::StartManualCurseforgeDownloadForFile { project_id, file_id, sha1, filename: _, size: _, name } => {
+            MessageToBackend::StartManualCurseforgeDownloadForFile {
+                project_id,
+                file_id,
+                sha1,
+                filename: _,
+                size: _,
+                name,
+            } => {
                 let this = self.clone();
                 tokio::spawn(async move {
-                    let Ok(files) = this.meta.fetch(CurseforgeGetFilesMetadataItem(&CurseforgeGetFilesRequest {
-                        file_ids: vec![file_id],
-                    })).await else {
+                    let Ok(files) = this
+                        .meta
+                        .fetch(CurseforgeGetFilesMetadataItem(&CurseforgeGetFilesRequest {
+                            file_ids: vec![file_id],
+                        }))
+                        .await
+                    else {
                         return;
                     };
                     let Some(file) = files.data.iter().find(|file| file.id == file_id) else {
@@ -738,15 +812,13 @@ impl BackendState {
                     loader,
                     minecraft_version: minecraft_version.into(),
                     servers: [].into(),
-                    files: Arc::from([
-                        ContentInstallFile {
-                            replace_old: None,
-                            path: ContentInstallPath::Automatic,
-                            download: ContentDownload::File { path: file },
-                            content_source: ContentSource::Manual,
-                            reason: ContentInstallReason::Standalone,
-                        }
-                    ]),
+                    files: Arc::from([ContentInstallFile {
+                        replace_old: None,
+                        path: ContentInstallPath::Automatic,
+                        download: ContentDownload::File { path: file },
+                        content_source: ContentSource::Manual,
+                        reason: ContentInstallReason::Standalone,
+                    }]),
                 };
 
                 let this = self.clone();
@@ -815,9 +887,12 @@ impl BackendState {
                 if !frozen_removed.is_empty() {
                     instance.remove_frozen_mods_summaries(self, &frozen_removed);
                 }
-
             },
-            MessageToBackend::GenerateMetadata { instance: id, content_ids, modal_action } => {
+            MessageToBackend::GenerateMetadata {
+                instance: id,
+                content_ids,
+                modal_action,
+            } => {
                 let this = self.clone();
                 tokio::spawn(async move {
                     crate::generate_metadata::generate_metadata(this, id, content_ids, &modal_action).await;
@@ -1231,7 +1306,7 @@ impl BackendState {
                                 loader,
                                 minecraft_version,
                                 servers: [].into(),
-                    files: [ContentInstallFile {
+                                files: [ContentInstallFile {
                                     replace_old: Some(mod_summary.path.clone()),
                                     path: bridge::install::ContentInstallPath::Raw(path.into()),
                                     download: ContentDownload::Url {
@@ -1278,7 +1353,7 @@ impl BackendState {
                                 loader,
                                 minecraft_version,
                                 servers: [].into(),
-                    files: [ContentInstallFile {
+                                files: [ContentInstallFile {
                                     replace_old: Some(mod_summary.path.clone()),
                                     path: bridge::install::ContentInstallPath::Raw(path.into()),
                                     download: ContentDownload::Url {
@@ -1629,17 +1704,18 @@ impl BackendState {
                 custom_jar,
                 modal_action,
             } => {
-                _ = self.create_server_instance(
-                    name,
-                    version,
-                    platform,
-                    eula_accepted,
-                    group,
-                    generate_from,
-                    custom_jar,
-                    modal_action,
-                )
-                .await;
+                _ = self
+                    .create_server_instance(
+                        name,
+                        version,
+                        platform,
+                        eula_accepted,
+                        group,
+                        generate_from,
+                        custom_jar,
+                        modal_action,
+                    )
+                    .await;
             },
             MessageToBackend::StartServer { id, modal_action } => {
                 self.start_server(id, modal_action).await;
@@ -2096,7 +2172,9 @@ impl BackendState {
 
                 let mut is_normal_instance_folder = false;
 
-                if let Ok(path) = path.strip_prefix(&self.directories.instances_dir).or_else(|_| path.strip_prefix(&self.directories.servers_dir))
+                if let Ok(path) = path
+                    .strip_prefix(&self.directories.instances_dir)
+                    .or_else(|_| path.strip_prefix(&self.directories.servers_dir))
                     && crate::fs::is_single_component_path(path)
                 {
                     is_normal_instance_folder = true;

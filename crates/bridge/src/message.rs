@@ -319,7 +319,7 @@ pub enum MessageToBackend {
     GenerateMetadata {
         instance: InstanceID,
         content_ids: Vec<InstanceContentID>,
-        modal_action: ModalAction
+        modal_action: ModalAction,
     },
     UpdateCheck {
         instance: InstanceID,

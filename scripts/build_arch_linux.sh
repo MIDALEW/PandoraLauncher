@@ -41,7 +41,7 @@ env -u CARGO_PACKAGER_SIGN_PRIVATE_KEY \
     cargo packager --config "{
         \"name\": \"pandora-launcher\",
         \"outDir\": \"./dist\",
-        \"formats\": [\"appimage\"],
+        \"formats\": [\"appimage\", \"pacman\"],
         \"productName\": \"Pandora Launcher\",
         \"version\": \"$version\",
         \"identifier\": \"com.moulberry.pandoralauncher\",
@@ -66,6 +66,13 @@ mv -f \
 mv -f \
     "dist/PandoraLauncher-Linux-x86_64_${version}_x86_64.AppImage" \
     dist/PandoraLauncher-Linux-x86_64.AppImage
+
+# Rename the pacman package to a stable name (cargo-packager emits a .tar.gz + PKGBUILD)
+for pkg in dist/*x86_64*.pkg.tar.gz dist/*x86_64*.tar.gz; do
+    [ -e "$pkg" ] || continue
+    mv -f "$pkg" dist/PandoraLauncher-Linux-x86_64.pkg.tar.gz
+    break
+done
 
 if [[ -n "${CARGO_PACKAGER_SIGN_PRIVATE_KEY:-}" ]]; then
     cargo packager signer sign \

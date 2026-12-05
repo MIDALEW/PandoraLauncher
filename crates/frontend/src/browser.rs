@@ -12,7 +12,10 @@ use std::time::Duration;
 
 use command::{PandoraArg, PandoraCommand, PandoraProcess};
 use futures::AsyncReadExt;
-use gpui::{BackgroundExecutor, http_client::{self, AsyncBody, HttpClient}};
+use gpui::{
+    BackgroundExecutor,
+    http_client::{self, AsyncBody, HttpClient},
+};
 use schema::USER_AGENT;
 
 const CDP_PORTS: &[u16] = &[9222];
@@ -87,8 +90,17 @@ impl BrowserLaunch {
 /// browser whenever the Chromium path is unavailable or fails. If
 /// `download_dir` is set and Pandora launches a dedicated Chromium instance,
 /// the temporary profile is configured to download directly into that folder.
-pub async fn open_download_page(url: &str, download_dir: Option<PathBuf>, executor: BackgroundExecutor, dedicated: bool) -> BrowserLaunch {
-    open_download_pages(&[url], download_dir, executor, dedicated).await.into_iter().next().unwrap_or(BrowserLaunch::Default)
+pub async fn open_download_page(
+    url: &str,
+    download_dir: Option<PathBuf>,
+    executor: BackgroundExecutor,
+    dedicated: bool,
+) -> BrowserLaunch {
+    open_download_pages(&[url], download_dir, executor, dedicated)
+        .await
+        .into_iter()
+        .next()
+        .unwrap_or(BrowserLaunch::Default)
 }
 
 /// Open one or more pages. When a Chromium-family browser is available all urls
@@ -96,13 +108,25 @@ pub async fn open_download_page(url: &str, download_dir: Option<PathBuf>, execut
 /// urls are opened via the OS default browser. If `download_dir` is set and
 /// Pandora launches a dedicated Chromium instance, the temporary profile is
 /// configured to download directly into that folder.
-pub async fn open_download_pages(urls: &[&str], download_dir: Option<PathBuf>, executor: BackgroundExecutor, dedicated: bool) -> Vec<BrowserLaunch> {
+pub async fn open_download_pages(
+    urls: &[&str],
+    download_dir: Option<PathBuf>,
+    executor: BackgroundExecutor,
+    dedicated: bool,
+) -> Vec<BrowserLaunch> {
     if !urls.is_empty() {
         if let Some(binary) = detect_chromium_browser() {
-            log::info!("Browser-assisted CurseForge fallback starting via Chromium CDP for {} page(s)", urls.len());
+            log::info!(
+                "Browser-assisted CurseForge fallback starting via Chromium CDP for {} page(s)",
+                urls.len()
+            );
             match try_open_via_cdp(binary, urls, download_dir, executor, dedicated).await {
                 Ok(session) => {
-                    log::info!("Opened {} manual download page(s) via Chromium CDP (port {})", urls.len(), session.port);
+                    log::info!(
+                        "Opened {} manual download page(s) via Chromium CDP (port {})",
+                        urls.len(),
+                        session.port
+                    );
                     return vec![BrowserLaunch::ChromiumCdp(session)];
                 },
                 Err(err) => {
@@ -110,7 +134,9 @@ pub async fn open_download_pages(urls: &[&str], download_dir: Option<PathBuf>, e
                 },
             }
         } else {
-            log::warn!("No installed Chromium-family browser was detected; using the OS default browser for manual download");
+            log::warn!(
+                "No installed Chromium-family browser was detected; using the OS default browser for manual download"
+            );
         }
     }
 
@@ -127,24 +153,30 @@ pub async fn open_download_pages(urls: &[&str], download_dir: Option<PathBuf>, e
 /// Open the pages through the Chrome DevTools Protocol. Prefers attaching to an
 /// already-running Chromium that was launched with `--remote-debugging-port`;
 /// otherwise launches a dedicated, temporary-profile Chromium window.
-async fn try_open_via_cdp(binary: PandoraArg, urls: &[&str], download_dir: Option<PathBuf>, executor: BackgroundExecutor, dedicated: bool) -> anyhow::Result<ChromiumSession> {
+async fn try_open_via_cdp(
+    binary: PandoraArg,
+    urls: &[&str],
+    download_dir: Option<PathBuf>,
+    executor: BackgroundExecutor,
+    dedicated: bool,
+) -> anyhow::Result<ChromiumSession> {
     let client = reqwest_client::ReqwestClient::user_agent(&USER_AGENT)?;
 
     // Attach to an existing Chromium instance if one is reachable, unless
     // the caller needs a dedicated instance it can close afterwards.
     if !dedicated {
-    for &port in CDP_PORTS {
-        if probe_cdp(&client, port).await {
-            let target_ids = create_targets(&client, port, urls).await?;
-            return Ok(ChromiumSession {
-                port,
-                client,
-                target_ids,
-                owned_process: None,
-                temp_profile: None,
-            });
+        for &port in CDP_PORTS {
+            if probe_cdp(&client, port).await {
+                let target_ids = create_targets(&client, port, urls).await?;
+                return Ok(ChromiumSession {
+                    port,
+                    client,
+                    target_ids,
+                    owned_process: None,
+                    temp_profile: None,
+                });
+            }
         }
-    }
     }
 
     // Otherwise launch a dedicated instance with a temporary profile.
@@ -211,7 +243,7 @@ async fn try_open_via_cdp(binary: PandoraArg, urls: &[&str], download_dir: Optio
             let _ = child.process.kill();
             let _ = std::fs::remove_dir_all(&profile);
             Err(err)
-        }
+        },
     }
 }
 
@@ -223,7 +255,11 @@ async fn probe_cdp(client: &reqwest_client::ReqwestClient, port: u16) -> bool {
     }
 }
 
-async fn create_targets(client: &reqwest_client::ReqwestClient, port: u16, urls: &[&str]) -> anyhow::Result<Vec<String>> {
+async fn create_targets(
+    client: &reqwest_client::ReqwestClient,
+    port: u16,
+    urls: &[&str],
+) -> anyhow::Result<Vec<String>> {
     let mut target_ids = Vec::with_capacity(urls.len());
     for url in urls {
         target_ids.push(create_target(client, port, url).await?);
@@ -267,10 +303,15 @@ pub fn detect_chromium_browser() -> Option<PandoraArg> {
 #[cfg(target_os = "linux")]
 fn detect_chromium_installed() -> Option<PandoraArg> {
     const CANDIDATES: &[&str] = &[
-        "google-chrome", "google-chrome-stable", "chrome",
-        "chromium", "chromium-browser",
-        "microsoft-edge", "microsoft-edge-stable",
-        "brave", "brave-browser",
+        "google-chrome",
+        "google-chrome-stable",
+        "chrome",
+        "chromium",
+        "chromium-browser",
+        "microsoft-edge",
+        "microsoft-edge-stable",
+        "brave",
+        "brave-browser",
     ];
 
     for candidate in CANDIDATES {
@@ -394,10 +435,15 @@ fn detect_chromium_default_linux() -> Option<PathBuf> {
     let base = path.file_name()?.to_str()?.to_string();
 
     const CHROMIUM_BINARIES: &[&str] = &[
-        "google-chrome", "google-chrome-stable", "chrome",
-        "chromium", "chromium-browser",
-        "microsoft-edge", "microsoft-edge-stable",
-        "brave", "brave-browser",
+        "google-chrome",
+        "google-chrome-stable",
+        "chrome",
+        "chromium",
+        "chromium-browser",
+        "microsoft-edge",
+        "microsoft-edge-stable",
+        "brave",
+        "brave-browser",
     ];
 
     if !CHROMIUM_BINARIES.contains(&base.as_str()) {
@@ -428,15 +474,9 @@ fn detect_chromium_default_windows() -> Option<PathBuf> {
     let prog_id = query_user_choice_prog_id()?;
 
     let (binary_name, relative_paths): (&str, &[&str]) = match prog_id.as_str() {
-        "ChromeHTML" => ("chrome.exe", &[
-            r"Google\Chrome\Application\chrome.exe",
-        ]),
-        "MSEdgeHTM" => ("msedge.exe", &[
-            r"Microsoft\Edge\Application\msedge.exe",
-        ]),
-        "BraveHTML" => ("brave.exe", &[
-            r"BraveSoftware\Brave-Browser\Application\brave.exe",
-        ]),
+        "ChromeHTML" => ("chrome.exe", &[r"Google\Chrome\Application\chrome.exe"]),
+        "MSEdgeHTM" => ("msedge.exe", &[r"Microsoft\Edge\Application\msedge.exe"]),
+        "BraveHTML" => ("brave.exe", &[r"BraveSoftware\Brave-Browser\Application\brave.exe"]),
         _ => return None,
     };
 
@@ -474,9 +514,11 @@ fn detect_chromium_default_windows() -> Option<PathBuf> {
 
 #[cfg(target_os = "windows")]
 fn query_user_choice_prog_id() -> Option<String> {
-    use windows::core::HSTRING;
     use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ};
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    };
+    use windows::core::HSTRING;
 
     unsafe {
         let subkey = HSTRING::from(r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice");
@@ -499,10 +541,7 @@ fn query_user_choice_prog_id() -> Option<String> {
         }
         let _ = RegCloseKey(key);
 
-        let units: Vec<u16> = buffer
-            .chunks_exact(2)
-            .map(|chunk| u16::from_ne_bytes([chunk[0], chunk[1]]))
-            .collect();
+        let units: Vec<u16> = buffer.chunks_exact(2).map(|chunk| u16::from_ne_bytes([chunk[0], chunk[1]])).collect();
         Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string())
     }
 }

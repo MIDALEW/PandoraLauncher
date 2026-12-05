@@ -103,7 +103,18 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    open_with_servers(name, project_id, project_type, install_for, game_version_hint, preferred_loader, Arc::new([]), data, window, cx);
+    open_with_servers(
+        name,
+        project_id,
+        project_type,
+        install_for,
+        game_version_hint,
+        preferred_loader,
+        Arc::new([]),
+        data,
+        window,
+        cx,
+    );
 }
 
 pub fn open_with_servers(
@@ -138,7 +149,18 @@ pub fn open_with_servers(
             let servers = servers.clone();
             let _subscription = window.observe(&project_versions, cx, move |_, window, cx| {
                 window.close_all_dialogs(cx);
-                open_with_servers(name.clone(), project_id.clone(), project_type, install_for, game_version_hint, preferred_loader, servers.clone(), &data, window, cx);
+                open_with_servers(
+                    name.clone(),
+                    project_id.clone(),
+                    project_type,
+                    install_for,
+                    game_version_hint,
+                    preferred_loader,
+                    servers.clone(),
+                    &data,
+                    window,
+                    cx,
+                );
             });
             window.open_dialog(cx, move |dialog, _, _| {
                 let _ = &_subscription;
@@ -355,7 +377,18 @@ pub fn open_with_servers(
                     alive.await_notification().await;
                     _ = cx.update(|window, cx| {
                         window.close_all_dialogs(cx);
-                open_with_servers(name.clone(), project_id.clone(), project_type, install_for, game_version_hint, preferred_loader, servers.clone(), &data, window, cx);
+                        open_with_servers(
+                            name.clone(),
+                            project_id.clone(),
+                            project_type,
+                            install_for,
+                            game_version_hint,
+                            preferred_loader,
+                            servers.clone(),
+                            &data,
+                            window,
+                            cx,
+                        );
                     });
                 })
             } else {
@@ -480,10 +513,9 @@ impl InstallDialog {
                 // Sinytra Connector
                 if let Some(instance) = self.instance {
                     for dep in &mut required {
-                        let replacement = dep
-                            .project_id
-                            .as_deref()
-                            .and_then(|project_id| bridged_modrinth_dependency(project_id, instance.loader, instance.bridged));
+                        let replacement = dep.project_id.as_deref().and_then(|project_id| {
+                            bridged_modrinth_dependency(project_id, instance.loader, instance.bridged)
+                        });
                         if let Some(replacement) = replacement {
                             dep.project_id = Some(replacement.into());
                             dep.version_id = None;
@@ -672,7 +704,9 @@ impl InstallDialog {
             ModrinthProjectType::Resourcepack => t::instance::content::install::new_instance_with::resourcepack(),
             ModrinthProjectType::Shader => t::instance::content::install::new_instance_with::shader(),
             ModrinthProjectType::Datapack => "Create new instance with this datapack",
-            ModrinthProjectType::Server | ModrinthProjectType::Other => t::instance::content::install::new_instance_with::file(),
+            ModrinthProjectType::Server | ModrinthProjectType::Other => {
+                t::instance::content::install::new_instance_with::file()
+            },
         };
 
         v_flex()
@@ -994,7 +1028,9 @@ impl InstallDialog {
             ModrinthProjectType::Resourcepack => format!("{}: ", t::instance::content::version::resourcepack()),
             ModrinthProjectType::Shader => format!("{}: ", t::instance::content::version::shader()),
             ModrinthProjectType::Datapack => "Datapack version: ".to_string(),
-            ModrinthProjectType::Server | ModrinthProjectType::Other => format!("{}: ", t::instance::content::version::file()),
+            ModrinthProjectType::Server | ModrinthProjectType::Other => {
+                format!("{}: ", t::instance::content::version::file())
+            },
         };
 
         Select::new(mod_version_select_state)

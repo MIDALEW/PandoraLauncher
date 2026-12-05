@@ -596,7 +596,10 @@ fn run_switch_scenario(
         ServerPlatform::NeoForge,
     ] {
         let (send, recv) = tokio::sync::oneshot::channel();
-        backend_handle.send(MessageToBackend::GetServerPlatformVersions { platform, channel: send });
+        backend_handle.send(MessageToBackend::GetServerPlatformVersions {
+            platform,
+            channel: send,
+        });
         let versions = helper.block_on(recv).unwrap().expect("version list");
         let has = |version: &str| versions.iter().any(|candidate| candidate.as_str() == version);
         println!(
@@ -679,7 +682,10 @@ fn run_switch_scenario(
             let seen = seen.lock().unwrap();
             seen.configuration.as_ref().is_some_and(|configuration| {
                 configuration.minecraft_version == "1.21.1"
-                    && configuration.server.as_ref().is_some_and(|server| server.platform == ServerPlatform::Fabric)
+                    && configuration
+                        .server
+                        .as_ref()
+                        .is_some_and(|server| server.platform == ServerPlatform::Fabric)
             })
         })
     });
@@ -728,12 +734,15 @@ fn run_switch_scenario(
     let start = Instant::now();
     while !done {
         assert!(start.elapsed() < Duration::from_secs(300), "the server never finished starting");
-        let message = helper.block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), live.recv()).await.ok().flatten()
-        });
+        let message =
+            helper.block_on(async { tokio::time::timeout(Duration::from_secs(5), live.recv()).await.ok().flatten() });
         if let Some(message) = message {
             done = message.text.iter().any(|line| line.contains("Done ("));
-            if message.text.iter().any(|line| line.contains("Fabric") || line.contains("Loading Minecraft")) {
+            if message
+                .text
+                .iter()
+                .any(|line| line.contains("Fabric") || line.contains("Loading Minecraft"))
+            {
                 println!("  console: {}", message.text.join(" | "));
             }
         }

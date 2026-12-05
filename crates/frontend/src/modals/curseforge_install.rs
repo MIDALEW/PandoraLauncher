@@ -113,9 +113,7 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let project_type = hit.class_id
-        .map(CurseforgeClassId::from_u32)
-        .unwrap_or_default();
+    let project_type = hit.class_id.map(CurseforgeClassId::from_u32).unwrap_or_default();
 
     open_internal(
         hit.name.clone(),
@@ -138,12 +136,12 @@ pub fn open_for_project(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let project_type = project.class_id
-        .map(CurseforgeClassId::from_u32)
-        .unwrap_or_default();
+    let project_type = project.class_id.map(CurseforgeClassId::from_u32).unwrap_or_default();
 
     let project_page_url = if project.links.website_url.is_empty() {
-        project.slug.as_deref()
+        project
+            .slug
+            .as_deref()
             .map(|slug| curseforge_project_url(slug, project_type))
             .unwrap_or_else(|| curseforge_project_url(&*project.name, project_type))
     } else {
@@ -181,7 +179,8 @@ fn open_internal(
 
     let mut version_matrix: FxHashMap<&'static str, VersionMatrixLoaders> = FxHashMap::default();
     for version in latest_files_indexes.iter() {
-        let mod_loader = version.mod_loader
+        let mod_loader = version
+            .mod_loader
             .map(CurseforgeModLoaderType::from_u32)
             .unwrap_or(CurseforgeModLoaderType::Any);
 
@@ -442,7 +441,8 @@ impl InstallDialog {
         // stands in for it there, such as Forgified Fabric API for Fabric API under Sinytra Connector
         if let Some(instance) = self.instance {
             for dep in &mut required_dependencies {
-                if let Some(replacement) = bridged_curseforge_dependency(dep.mod_id, instance.loader, instance.bridged) {
+                if let Some(replacement) = bridged_curseforge_dependency(dep.mod_id, instance.loader, instance.bridged)
+                {
                     dep.mod_id = replacement;
                 }
             }

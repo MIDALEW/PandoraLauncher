@@ -9,7 +9,11 @@ use reqwest::RequestBuilder;
 use schema::{
     assets_index::AssetsIndex,
     curseforge::{
-        CURSEFORGE_API_KEY, CURSEFORGE_SEARCH_URL, CurseforgeChangelogRequest, CurseforgeChangelogResult, CurseforgeDescriptionResult, CurseforgeFingerprintRequest, CurseforgeFingerprintResponse, CurseforgeGetFilesRequest, CurseforgeGetModFilesRequest, CurseforgeGetModFilesResult, CurseforgeGetModsRequest, CurseforgeGetModsResult, CurseforgeProject, CurseforgeProjectResponse, CurseforgeSearchRequest, CurseforgeSearchResult, MINECRAFT_GAME_ID
+        CURSEFORGE_API_KEY, CURSEFORGE_SEARCH_URL, CurseforgeChangelogRequest, CurseforgeChangelogResult,
+        CurseforgeDescriptionResult, CurseforgeFingerprintRequest, CurseforgeFingerprintResponse,
+        CurseforgeGetFilesRequest, CurseforgeGetModFilesRequest, CurseforgeGetModFilesResult, CurseforgeGetModsRequest,
+        CurseforgeGetModsResult, CurseforgeProject, CurseforgeProjectResponse, CurseforgeSearchRequest,
+        CurseforgeSearchResult, MINECRAFT_GAME_ID,
     },
     fabric_launch::FabricLaunch,
     fabric_loader_manifest::{FABRIC_LOADER_MANIFEST_URL, FabricLoaderManifest},
@@ -18,13 +22,12 @@ use schema::{
     java_runtimes::{JAVA_RUNTIMES_URL, JavaRuntimes},
     maven::MavenMetadataXml,
     modrinth::{
-        MODRINTH_PROJECT_URL, MODRINTH_SEARCH_URL, MODRINTH_SERVER_SEARCH_URL, ModrinthChangelogRequest, ModrinthChangelogResult,
-        ModrinthLoader, ModrinthProjectRequest, ModrinthProjectResult, ModrinthProjectVersion,
+        MODRINTH_PROJECT_URL, MODRINTH_SEARCH_URL, MODRINTH_SERVER_SEARCH_URL, ModrinthChangelogRequest,
+        ModrinthChangelogResult, ModrinthLoader, ModrinthProjectRequest, ModrinthProjectResult, ModrinthProjectVersion,
         ModrinthProjectVersionsRequest, ModrinthProjectVersionsResult, ModrinthProjectsRequest,
-        ModrinthProjectsResponse, ModrinthSearchRequest, ModrinthSearchResult,
-        ModrinthServerSearchRequest, ModrinthServerSearchResult,
-        ModrinthVersionFileUpdateResult, ModrinthVersionType, ModrinthVersionsFromHashesRequest,
-        ModrinthVersionsFromHashesResponse
+        ModrinthProjectsResponse, ModrinthSearchRequest, ModrinthSearchResult, ModrinthServerSearchRequest,
+        ModrinthServerSearchResult, ModrinthVersionFileUpdateResult, ModrinthVersionType,
+        ModrinthVersionsFromHashesRequest, ModrinthVersionsFromHashesResponse,
     },
     version::MinecraftVersion,
     version_manifest::{MOJANG_VERSION_MANIFEST_URL, MinecraftVersionLink, MinecraftVersionManifest},
@@ -823,7 +826,8 @@ impl<'a> MetadataItem for CurseforgeGetModsMetadataItem<'a> {
 
     fn request(&self, client: &reqwest::Client) -> RequestBuilder {
         let ids = self.0.mod_ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-        client.get("https://api.curseforge.com/v1/mods")
+        client
+            .get("https://api.curseforge.com/v1/mods")
             .query(&[("modIds", ids)])
             .header("x-api-key", CURSEFORGE_API_KEY)
     }
@@ -1023,7 +1027,8 @@ impl<'a> MetadataItem for CurseforgeDescriptionMetadataItem {
     type T = CurseforgeDescriptionResult;
 
     fn request(&self, client: &reqwest::Client) -> RequestBuilder {
-        client.get(format!("https://api.curseforge.com/v1/mods/{}/description", self.project_id))
+        client
+            .get(format!("https://api.curseforge.com/v1/mods/{}/description", self.project_id))
             .header("x-api-key", CURSEFORGE_API_KEY)
     }
 

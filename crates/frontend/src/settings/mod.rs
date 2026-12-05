@@ -36,9 +36,9 @@ mod appearance;
 mod content_labels;
 mod general;
 mod java;
-pub(crate) mod theme_colors;
 mod network;
 mod servers;
+pub(crate) mod theme_colors;
 
 pub struct SettingsRoot {
     settings: Settings,
@@ -158,13 +158,13 @@ impl SettingsRoot {
             } else {
                 OnReceiveBackendConfig::ClearTemp
             };
-            let pending = self.temp_backend_config.get_or_insert_with(|| self.actual_backend_config.clone().unwrap());
+            let pending = self
+                .temp_backend_config
+                .get_or_insert_with(|| self.actual_backend_config.clone().unwrap());
             pending.allow_mod_edits_while_running = enabled;
         }
 
-        self.backend_handle.send(MessageToBackend::SetAllowModEditsWhileRunning {
-            enabled,
-        });
+        self.backend_handle.send(MessageToBackend::SetAllowModEditsWhileRunning { enabled });
 
         self.update_backend_configuration(cx);
     }

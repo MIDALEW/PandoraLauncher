@@ -112,46 +112,82 @@ fn main() {
     println!("  ok: Sodium from Modrinth, a mod nobody published, and a zip that's neither");
 
     println!("\n== inspect: Modrinth knows Sodium by its hash");
-    let info = ask(&backend_handle, &helper, Box::new({
-        let path: Arc<Path> = sodium.clone().into();
-        move |channel| MessageToBackend::InspectDroppedFile { path, channel }
-    }))
+    let info = ask(
+        &backend_handle,
+        &helper,
+        Box::new({
+            let path: Arc<Path> = sodium.clone().into();
+            move |channel| MessageToBackend::InspectDroppedFile { path, channel }
+        }),
+    )
     .expect("inspect sodium");
     println!(
         "  {} -> {:?}, version {:?}, versions {:?}, loaders {:?}, folder {:?}",
         info.filename,
-        info.project.as_ref().map(|project| (&project.title, &project.source, project.icon_url.is_some())),
+        info.project
+            .as_ref()
+            .map(|project| (&project.title, &project.source, project.icon_url.is_some())),
         info.version_name,
         info.game_versions,
         info.loaders,
         info.content_folder
     );
     let project = info.project.expect("Sodium should be identified");
-    assert_eq!(project.source, ContentSource::ModrinthProject { project_id: "AANobbMI".into() });
+    assert_eq!(
+        project.source,
+        ContentSource::ModrinthProject {
+            project_id: "AANobbMI".into()
+        }
+    );
     assert!(project.icon_url.is_some(), "Sodium has an icon");
     assert!(info.game_versions.iter().any(|version| version.as_str() == "1.21.1"));
     assert_eq!(&*info.loaders, &[Loader::Fabric]);
     assert_eq!(info.content_folder, Some(ContentFolder::Mods));
 
     println!("\n== inspect: an unpublished mod is read but not identified");
-    let info = ask(&backend_handle, &helper, Box::new({
-        let path: Arc<Path> = unknown.clone().into();
-        move |channel| MessageToBackend::InspectDroppedFile { path, channel }
-    }))
+    let info = ask(
+        &backend_handle,
+        &helper,
+        Box::new({
+            let path: Arc<Path> = unknown.clone().into();
+            move |channel| MessageToBackend::InspectDroppedFile { path, channel }
+        }),
+    )
     .expect("inspect unknown");
-    println!("  {} -> name {:?}, version {:?}, project {:?}", info.filename, info.summary.name, info.summary.version_str, info.project.is_some());
+    println!(
+        "  {} -> name {:?}, version {:?}, project {:?}",
+        info.filename,
+        info.summary.name,
+        info.summary.version_str,
+        info.project.is_some()
+    );
     assert!(info.project.is_none());
     assert_eq!(info.summary.name.as_deref(), Some("My Own Mod"));
     assert_eq!(info.content_folder, Some(ContentFolder::Mods));
 
     println!("\n== resolve what someone types");
     for (input, expected) in [
-        ("https://modrinth.com/mod/lithium", Some(ContentSource::ModrinthProject { project_id: "gvQqBUqZ".into() })),
-        ("https://www.curseforge.com/minecraft/mc-mods/jei", Some(ContentSource::CurseforgeProject { project_id: 238222 })),
+        (
+            "https://modrinth.com/mod/lithium",
+            Some(ContentSource::ModrinthProject {
+                project_id: "gvQqBUqZ".into(),
+            }),
+        ),
+        (
+            "https://www.curseforge.com/minecraft/mc-mods/jei",
+            Some(ContentSource::CurseforgeProject { project_id: 238222 }),
+        ),
         ("238222", Some(ContentSource::CurseforgeProject { project_id: 238222 })),
         ("definitely-not-a-real-project-1x9q", None),
     ] {
-        let result = ask(&backend_handle, &helper, Box::new(move |channel| MessageToBackend::ResolveProject { input: input.into(), channel }));
+        let result = ask(
+            &backend_handle,
+            &helper,
+            Box::new(move |channel| MessageToBackend::ResolveProject {
+                input: input.into(),
+                channel,
+            }),
+        );
         match (&result, &expected) {
             (Ok(project), Some(expected)) => {
                 println!("  {input} -> {} {:?} icon={}", project.title, project.source, project.icon_url.is_some());
@@ -196,13 +232,17 @@ fn main() {
         files: Arc::from([
             DroppedFile {
                 path: sodium.clone().into(),
-                source: ContentSource::ModrinthProject { project_id: "AANobbMI".into() },
+                source: ContentSource::ModrinthProject {
+                    project_id: "AANobbMI".into(),
+                },
                 fallback_folder: None,
                 replace_old: None,
             },
             DroppedFile {
                 path: unknown.clone().into(),
-                source: ContentSource::ModrinthProject { project_id: "gvQqBUqZ".into() },
+                source: ContentSource::ModrinthProject {
+                    project_id: "gvQqBUqZ".into(),
+                },
                 fallback_folder: None,
                 replace_old: None,
             },
@@ -222,7 +262,13 @@ fn main() {
     assert!(mods.contains(&"sodium-from-browser.jar".to_string()) && mods.contains(&"my-own-mod.jar".to_string()));
     let mods_content = load(&backend_handle, &seen, dropped, ContentFolder::Mods, 2);
     let own = mods_content.iter().find(|summary| &*summary.filename == "my-own-mod.jar").unwrap();
-    assert_eq!(own.content_source, ContentSource::ModrinthProject { project_id: "gvQqBUqZ".into() }, "the source given on drop is kept");
+    assert_eq!(
+        own.content_source,
+        ContentSource::ModrinthProject {
+            project_id: "gvQqBUqZ".into()
+        },
+        "the source given on drop is kept"
+    );
     println!("  ok: my-own-mod.jar is recorded as Lithium");
 
     println!("\n== set the project of a file by hand afterwards");
@@ -234,11 +280,17 @@ fn main() {
     });
     // An open tab keeps its folder loaded and sees the reload; here it's asked for again
     std::thread::sleep(Duration::from_millis(300));
-    backend_handle.send(MessageToBackend::RequestLoadContentFolder { id: dropped, content_folder: ContentFolder::Mods });
+    backend_handle.send(MessageToBackend::RequestLoadContentFolder {
+        id: dropped,
+        content_folder: ContentFolder::Mods,
+    });
     let start = Instant::now();
     loop {
         let relinked = seen.lock().unwrap().content.get(&(dropped, ContentFolder::Mods)).and_then(|content| {
-            content.iter().find(|summary| &*summary.filename == "my-own-mod.jar").map(|summary| summary.content_source.clone())
+            content
+                .iter()
+                .find(|summary| &*summary.filename == "my-own-mod.jar")
+                .map(|summary| summary.content_source.clone())
         });
         if relinked == Some(ContentSource::CurseforgeProject { project_id: 238222 }) {
             break;
@@ -266,13 +318,17 @@ fn main() {
     });
     wait_modal("replace my-own-mod.jar with v0.2.0", &modal);
     std::thread::sleep(Duration::from_millis(300));
-    backend_handle.send(MessageToBackend::RequestLoadContentFolder { id: dropped, content_folder: ContentFolder::Mods });
+    backend_handle.send(MessageToBackend::RequestLoadContentFolder {
+        id: dropped,
+        content_folder: ContentFolder::Mods,
+    });
     let start = Instant::now();
     loop {
         let replaced = seen.lock().unwrap().content.get(&(dropped, ContentFolder::Mods)).and_then(|content| {
-            content.iter().find(|summary| &*summary.filename == "my-own-mod.jar").map(|summary| {
-                (summary.content_summary.version_str.clone(), summary.content_source.clone())
-            })
+            content
+                .iter()
+                .find(|summary| &*summary.filename == "my-own-mod.jar")
+                .map(|summary| (summary.content_summary.version_str.clone(), summary.content_source.clone()))
         });
         if let Some((ver, source)) = &replaced
             && ver.as_ref() == "v0.2.0"
@@ -327,7 +383,14 @@ fn main() {
     let server_mods = files_in(&launcher_dir.join("servers").join("Dropped Server").join(".minecraft").join("mods"));
     println!("  server mods/: {server_mods:?}");
     assert!(server_mods.contains(&"my-own-mod.jar".to_string()));
-    assert!(launcher_dir.join("servers").join("Dropped Server").join(".minecraft").join("eula.txt").is_file());
+    assert!(
+        launcher_dir
+            .join("servers")
+            .join("Dropped Server")
+            .join(".minecraft")
+            .join("eula.txt")
+            .is_file()
+    );
 
     let errors = seen.lock().unwrap().errors.clone();
     assert!(errors.is_empty(), "backend reported errors: {errors:?}");
@@ -352,7 +415,10 @@ fn load(
     folder: ContentFolder,
     at_least: usize,
 ) -> Arc<[InstanceContentSummary]> {
-    backend_handle.send(MessageToBackend::RequestLoadContentFolder { id, content_folder: folder });
+    backend_handle.send(MessageToBackend::RequestLoadContentFolder {
+        id,
+        content_folder: folder,
+    });
     let start = Instant::now();
     loop {
         if let Some(content) = seen.lock().unwrap().content.get(&(id, folder))
@@ -369,14 +435,26 @@ async fn modrinth_file_url(project: &str, version: &str, loader: &str) -> String
     let url = format!(
         "https://api.modrinth.com/v2/project/{project}/version?game_versions=[\"{version}\"]&loaders=[\"{loader}\"]"
     );
-    let versions: serde_json::Value =
-        reqwest::Client::new().get(url).header("User-Agent", "PandoraLauncher-smoke").send().await.unwrap().json().await.unwrap();
+    let versions: serde_json::Value = reqwest::Client::new()
+        .get(url)
+        .header("User-Agent", "PandoraLauncher-smoke")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     versions[0]["files"][0]["url"].as_str().unwrap().to_string()
 }
 
 fn files_in(dir: &Path) -> Vec<String> {
     let mut files: Vec<String> = std::fs::read_dir(dir)
-        .map(|entries| entries.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
         .unwrap_or_default();
     files.sort();
     files

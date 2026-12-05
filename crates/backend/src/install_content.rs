@@ -12,6 +12,7 @@ use bridge::{
     modal_action::{ModalAction, ProgressTrackerFinishType},
     safe_path::SafePath,
 };
+use enumset::EnumSet;
 use parking_lot::Mutex;
 use reqwest::StatusCode;
 use rustc_hash::FxHashSet;
@@ -25,7 +26,6 @@ use schema::{
     loader::{Loader, bridged_curseforge_dependency, bridged_modrinth_dependency},
     modrinth::{ModrinthDependencyType, ModrinthLoader, ModrinthProjectVersionsRequest},
 };
-use enumset::EnumSet;
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 use strum::IntoEnumIterator;
@@ -165,8 +165,7 @@ impl BackendState {
             } else {
                 vec![ContentFolder::Mods]
             };
-            let content_futures =
-                folders.iter().map(|folder| Instance::load_content(self.clone(), instance, *folder));
+            let content_futures = folders.iter().map(|folder| Instance::load_content(self.clone(), instance, *folder));
             let content_summaries = futures::future::join_all(content_futures).await;
             for (folder, summaries) in folders.iter().zip(content_summaries) {
                 let Some(summaries) = summaries else {
@@ -475,10 +474,11 @@ impl BackendState {
                             loaders: Some(only_loaders.clone()),
                         }))
                     };
-                    let is_empty = |result: &Result<Arc<schema::modrinth::ModrinthProjectVersionsResult>, MetaLoadError>| {
-                        matches!(result, Err(MetaLoadError::NonOK(404)))
-                            || result.as_ref().ok().map(|r| r.0.is_empty()).unwrap_or(false)
-                    };
+                    let is_empty =
+                        |result: &Result<Arc<schema::modrinth::ModrinthProjectVersionsResult>, MetaLoadError>| {
+                            matches!(result, Err(MetaLoadError::NonOK(404)))
+                                || result.as_ref().ok().map(|r| r.0.is_empty()).unwrap_or(false)
+                        };
 
                     let mut result = fetch(Some(Arc::new([content.minecraft_version.into()]))).await;
                     tracker.add_count(1);
@@ -700,11 +700,14 @@ impl BackendState {
                                     // A dependency that can't load through the instance's bridge is
                                     // swapped for the one standing in for it there, such as
                                     // Forgified Fabric API for Fabric API under Sinytra Connector
-                                    let (project_id, version_id) =
-                                        match bridged_modrinth_dependency(project_id, content.loader, bridged_loaders) {
-                                            Some(replacement) => (Arc::<str>::from(replacement), None),
-                                            None => (project_id.clone(), dep.version_id.clone()),
-                                        };
+                                    let (project_id, version_id) = match bridged_modrinth_dependency(
+                                        project_id,
+                                        content.loader,
+                                        bridged_loaders,
+                                    ) {
+                                        Some(replacement) => (Arc::<str>::from(replacement), None),
+                                        None => (project_id.clone(), dep.version_id.clone()),
+                                    };
                                     Some(ContentInstallFile {
                                         replace_old: None,
                                         path: ContentInstallPath::Automatic,
@@ -882,8 +885,16 @@ impl BackendState {
 
                 let source = ContentSource::CurseforgeProject { project_id };
                 let (path, mod_summary) = if let Some(url) = file.download_url.as_ref() {
-                    self.download_file_into_library(&modal_action,
-                        (&safe_filename).into(), url, hash, size, Some(source), download_meta).await?
+                    self.download_file_into_library(
+                        &modal_action,
+                        (&safe_filename).into(),
+                        url,
+                        hash,
+                        size,
+                        Some(source),
+                        download_meta,
+                    )
+                    .await?
                 } else {
                     log::info!(
                         "CurseForge project {project_id} file {} blocks third-party downloads; starting browser-assisted fallback",
@@ -891,7 +902,9 @@ impl BackendState {
                     );
                     let project = self.meta.fetch(CurseforgeProjectItem { project_id }).await?;
                     let manual = ManualCurseforgeDownload::new(file, &project, hash);
-                    self.clone().await_manual_curseforge_in_library(modal_action, manual, Some(source)).await?
+                    self.clone()
+                        .await_manual_curseforge_in_library(modal_action, manual, Some(source))
+                        .await?
                 };
 
                 if is_wrong_version && mod_summary.extra.is_strict_minecraft_version() {
@@ -934,8 +947,9 @@ impl BackendState {
                             if dep.relation_type == CURSEFORGE_RELATION_TYPE_REQUIRED_DEPENDENCY {
                                 // As for Modrinth: Forgified Fabric API stands in for Fabric API
                                 // under Sinytra Connector
-                                let dependency = bridged_curseforge_dependency(dep.mod_id, content.loader, bridged_loaders)
-                                    .unwrap_or(dep.mod_id);
+                                let dependency =
+                                    bridged_curseforge_dependency(dep.mod_id, content.loader, bridged_loaders)
+                                        .unwrap_or(dep.mod_id);
                                 Some(ContentInstallFile {
                                     replace_old: None,
                                     path: ContentInstallPath::Automatic,
@@ -986,22 +1000,25 @@ impl BackendState {
                     page_url: page_url.clone(),
                 };
                 let source = ContentSource::CurseforgeProject { project_id };
-                let (path, mod_summary) = self.clone().await_manual_curseforge_in_library(modal_action, manual, Some(source)).await?;
+                let (path, mod_summary) = self
+                    .clone()
+                    .await_manual_curseforge_in_library(modal_action, manual, Some(source))
+                    .await?;
 
                 let install_path = match &content_file.path {
                     ContentInstallPath::Raw(path) => Some(path.clone()),
                     ContentInstallPath::Safe(safe_path) => Some(safe_path.to_path(Path::new("")).into()),
-                    ContentInstallPath::ModpackFilePath(modpack_file_path) => {
-                        match modpack_file_path {
-                            bridge::instance::ModpackFilePath::Path(safe_path) => Some(safe_path.to_path(Path::new("")).into()),
-                            bridge::instance::ModpackFilePath::Filename(filename) => {
-                                if let Some(base) = mod_summary.extra.content_folder() {
-                                    Some(filename.to_path(Path::new(base)).into())
-                                } else {
-                                    None
-                                }
-                            },
-                        }
+                    ContentInstallPath::ModpackFilePath(modpack_file_path) => match modpack_file_path {
+                        bridge::instance::ModpackFilePath::Path(safe_path) => {
+                            Some(safe_path.to_path(Path::new("")).into())
+                        },
+                        bridge::instance::ModpackFilePath::Filename(filename) => {
+                            if let Some(base) = mod_summary.extra.content_folder() {
+                                Some(filename.to_path(Path::new(base)).into())
+                            } else {
+                                None
+                            }
+                        },
                     },
                     ContentInstallPath::Automatic => {
                         if let Some(base) = mod_summary.extra.content_folder() {
@@ -1214,7 +1231,12 @@ impl BackendState {
     ) -> Result<(Arc<Path>, Arc<ContentSummary>), ContentInstallError> {
         // Ensure we open the official CurseForge file page (slug path), not a numeric fallback.
         if manual.page_url.is_empty() || !manual.page_url.contains("/download/") {
-            let project = self.meta.fetch(CurseforgeProjectItem { project_id: manual.project_id }).await?;
+            let project = self
+                .meta
+                .fetch(CurseforgeProjectItem {
+                    project_id: manual.project_id,
+                })
+                .await?;
             let mut page_url = project.links.website_url.to_string();
             if !page_url.ends_with('/') {
                 page_url.push('/');
@@ -1713,10 +1735,7 @@ fn url_to_filename(url: &str) -> Result<SafePath, ContentInstallError> {
 /// Plugin jars look like plain Java modules to the metadata reader, which would otherwise send
 /// them to `mods/`. On a Paper server every jar fetched for it is a plugin.
 fn plugins_folder_for(loader: Loader, summary: &ContentSummary) -> Option<&'static Path> {
-    let is_pack = matches!(
-        summary.extra,
-        ContentType::ResourcePack | ContentType::ShaderPack | ContentType::Datapack
-    );
+    let is_pack = matches!(summary.extra, ContentType::ResourcePack | ContentType::ShaderPack | ContentType::Datapack);
     (loader == Loader::Paper && !is_pack).then(|| Path::new("plugins"))
 }
 

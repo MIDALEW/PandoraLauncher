@@ -9,7 +9,10 @@ pub fn earlier_releases_in_family(version: &str) -> Vec<String> {
     let (Some(major), Some(minor)) = (parts.first(), parts.get(1)) else {
         return Vec::new();
     };
-    if !parts.iter().all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())) {
+    if !parts
+        .iter()
+        .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
         return Vec::new();
     }
     let Some(patch) = parts.get(2).and_then(|patch| patch.parse::<u32>().ok()) else {
@@ -26,7 +29,10 @@ pub fn earlier_releases_in_family(version: &str) -> Vec<String> {
 
 /// The release among `available` that content for `version` would best be borrowed from: the
 /// nearest earlier one of the same feature release.
-pub fn closest_earlier_release<'a>(version: &str, available: impl IntoIterator<Item = &'a str> + Clone) -> Option<&'a str> {
+pub fn closest_earlier_release<'a>(
+    version: &str,
+    available: impl IntoIterator<Item = &'a str> + Clone,
+) -> Option<&'a str> {
     earlier_releases_in_family(version)
         .into_iter()
         .find_map(|candidate| available.clone().into_iter().find(|available| *available == candidate))
@@ -34,7 +40,10 @@ pub fn closest_earlier_release<'a>(version: &str, available: impl IntoIterator<I
 
 /// Whether `version` looks like a full release rather than a snapshot, pre-release or candidate.
 pub fn is_release(version: &str) -> bool {
-    !version.is_empty() && version.split('.').all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    !version.is_empty()
+        && version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 #[cfg(test)]

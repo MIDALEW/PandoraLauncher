@@ -217,7 +217,14 @@ impl InstanceList {
                             return div().into_any_element();
                         };
                         let menu = menus.get(&group).cloned();
-                        Self::render_card_group(group.into(), std::mem::take(children), menu, backend_handle.clone(), cx, Some(info))
+                        Self::render_card_group(
+                            group.into(),
+                            std::mem::take(children),
+                            menu,
+                            backend_handle.clone(),
+                            cx,
+                            Some(info),
+                        )
                     })
                     .w_full()
                     .v_flex()
@@ -229,7 +236,14 @@ impl InstanceList {
                     .gap_2()
                     .child(reorderable)
                     .when_some(no_group_children, |this, no_group_children| {
-                        this.child(Self::render_card_group("No Group".into(), no_group_children, None, self.data.backend_handle.clone(), cx, None))
+                        this.child(Self::render_card_group(
+                            "No Group".into(),
+                            no_group_children,
+                            None,
+                            self.data.backend_handle.clone(),
+                            cx,
+                            None,
+                        ))
                     })
                     .into_any_element()
             }

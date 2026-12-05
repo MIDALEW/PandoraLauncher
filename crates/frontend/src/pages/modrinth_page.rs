@@ -565,11 +565,7 @@ impl ModrinthSearchPage {
     /// The type a result installs as, and the loader whose build to install. Modrinth reports a
     /// datapack project as a mod, so one found among datapacks has to be installed as a datapack
     /// rather than as whatever mod build it also has.
-    fn install_kind(
-        &self,
-        hit_type: ModrinthProjectType,
-        cx: &App,
-    ) -> (ModrinthProjectType, Option<ModrinthLoader>) {
+    fn install_kind(&self, hit_type: ModrinthProjectType, cx: &App) -> (ModrinthProjectType, Option<ModrinthLoader>) {
         match InterfaceConfig::get(cx).modrinth_page_project_type {
             ModrinthProjectType::Datapack => (ModrinthProjectType::Datapack, Some(self.datapack_loader)),
             _ => (hit_type, None),
@@ -1278,8 +1274,8 @@ impl PrimaryAction {
                                     reason: ContentInstallReason::Standalone,
                                 }]
                                 .into(),
-                servers: Arc::new([]),
-            };
+                                servers: Arc::new([]),
+                            };
 
                             crate::root::start_install(content_install, &data.backend_handle, window, cx);
                         },
@@ -1308,8 +1304,8 @@ impl PrimaryAction {
                         reason: ContentInstallReason::Standalone,
                     }]
                     .into(),
-                servers: Arc::new([]),
-            };
+                    servers: Arc::new([]),
+                };
 
                 crate::root::start_install(content_install, &data.backend_handle, window, cx);
             },
@@ -1443,7 +1439,8 @@ impl Render for ModrinthSearchPage {
                     .label(t::instance::content::shaders()),
             )
             .child(
-                selection_button("datapacks", filter_project_type == ModrinthProjectType::Datapack).label(t::instance::content::datapacks()),
+                selection_button("datapacks", filter_project_type == ModrinthProjectType::Datapack)
+                    .label(t::instance::content::datapacks()),
             )
             .on_click(cx.listener(|page, clicked: &Vec<usize>, window, cx| match clicked[0] {
                 0 => page.set_project_type(ModrinthProjectType::Mod, window, cx),
@@ -1519,14 +1516,13 @@ impl Render for ModrinthSearchPage {
                     ModrinthLoader::NeoForge,
                 ];
                 Some(OPTIONS.iter().fold(
-                    ButtonGroup::new("loader_group")
-                        .layout(Axis::Vertical)
-                        .outline()
-                        .on_click(cx.listener(|page, clicked: &Vec<usize>, _, cx| {
+                    ButtonGroup::new("loader_group").layout(Axis::Vertical).outline().on_click(cx.listener(
+                        |page, clicked: &Vec<usize>, _, cx| {
                             if let Some(loader) = clicked.first().and_then(|index| OPTIONS.get(*index)) {
                                 page.set_datapack_loader(*loader, cx);
                             }
-                        })),
+                        },
+                    )),
                     |group, loader| {
                         group.child(
                             selection_button(loader.id(), self.datapack_loader == *loader).label(loader.pretty_name()),
@@ -1538,14 +1534,12 @@ impl Render for ModrinthSearchPage {
                 const OPTIONS: [ModrinthLoader; 3] =
                     [ModrinthLoader::Iris, ModrinthLoader::Optifine, ModrinthLoader::Canvas];
                 Some(OPTIONS.iter().fold(
-                    ButtonGroup::new("loader_group")
-                        .layout(Axis::Vertical)
-                        .outline()
-                        .multiple(true)
-                        .on_click(cx.listener(|page, clicked: &Vec<usize>, _, cx| {
+                    ButtonGroup::new("loader_group").layout(Axis::Vertical).outline().multiple(true).on_click(
+                        cx.listener(|page, clicked: &Vec<usize>, _, cx| {
                             let loaders = clicked.iter().filter_map(|index| OPTIONS.get(*index).copied()).collect();
                             page.set_shader_loaders(loaders, cx);
-                        })),
+                        }),
+                    ),
                     |group, loader| {
                         group.child(
                             selection_button(loader.id(), self.shader_loaders.contains(*loader))

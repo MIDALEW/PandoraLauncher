@@ -185,8 +185,7 @@ async fn link_content(
                         if manager.has_embedded_icon(&summary.content_summary.hash) {
                             continue;
                         }
-                        if remote_icon_key(&summary.content_source)
-                            .is_some_and(|key| updated_icon_keys.contains(&key))
+                        if remote_icon_key(&summary.content_source).is_some_and(|key| updated_icon_keys.contains(&key))
                         {
                             other_changes.dirty_path(summary.path.clone());
                         }

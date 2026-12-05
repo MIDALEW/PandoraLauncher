@@ -340,7 +340,12 @@ impl Render for ServerPage {
         let content_type = Self::content_type(platform);
 
         // Every server has datapacks, so every server has a content tab; Vanilla's holds only those
-        let tabs = vec![ServerTab::Console, ServerTab::Content, ServerTab::Properties, ServerTab::Settings];
+        let tabs = vec![
+            ServerTab::Console,
+            ServerTab::Content,
+            ServerTab::Properties,
+            ServerTab::Settings,
+        ];
 
         let current = self.subpage.tab();
         let selected_index = tabs.iter().position(|tab| *tab == current).unwrap_or(0);

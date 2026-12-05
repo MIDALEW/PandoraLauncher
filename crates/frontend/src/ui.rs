@@ -199,13 +199,16 @@ impl LauncherPage {
         };
 
         if scrollable {
-            v_flex().size_full().child(title_bar).child(
-                div()
-                    .flex_1()
-                    .overflow_hidden()
-                    .child(v_flex().size_full().overflow_y_scrollbar().child(page)),
-            )
-            .into_any_element()
+            v_flex()
+                .size_full()
+                .child(title_bar)
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .child(v_flex().size_full().overflow_y_scrollbar().child(page)),
+                )
+                .into_any_element()
         } else {
             v_flex().size_full().child(title_bar).child(page).into_any_element()
         }
@@ -1051,13 +1054,13 @@ impl Render for LauncherUI {
             ))
             .when(snow, |this| this.child(self.snow.clone()))
             .when(show_drop_hint, |this| {
-                this.child(
-                    div().absolute().top_0().left_0().size_full().p_4().child(crate::component::file_drop::drop_overlay(
+                this.child(div().absolute().top_0().left_0().size_full().p_4().child(
+                    crate::component::file_drop::drop_overlay(
                         "file-drop-anywhere",
                         t::instance::content::drop::anywhere().into(),
                         cx,
-                    )),
-                )
+                    ),
+                ))
             })
     }
 }

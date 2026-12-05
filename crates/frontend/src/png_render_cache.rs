@@ -7,8 +7,8 @@ use std::{
 
 use atomic_time::AtomicInstant;
 use gpui::{
-    AbsoluteLength, AnyElement, App, DefiniteLength, Element, IntoElement, Length, RenderImage, StyleRefinement, Styled,
-    Window, prelude::*,
+    AbsoluteLength, AnyElement, App, DefiniteLength, Element, IntoElement, Length, RenderImage, StyleRefinement,
+    Styled, Window, prelude::*,
 };
 use gpui_component::StyledExt;
 use image::{
@@ -178,11 +178,10 @@ impl IntoElement for CachedImage {
                 fit,
             }
             .into_any_element(),
-            ImageContent::Embedded(path) => {
-                fit.apply(gpui::img(gpui::ImageSource::Resource(gpui::Resource::Embedded(path))))
-                    .grayscale(grayscale)
-                    .into_any_element()
-            },
+            ImageContent::Embedded(path) => fit
+                .apply(gpui::img(gpui::ImageSource::Resource(gpui::Resource::Embedded(path))))
+                .grayscale(grayscale)
+                .into_any_element(),
         };
 
         // The caller's styling goes on a box around the image, not on the image:

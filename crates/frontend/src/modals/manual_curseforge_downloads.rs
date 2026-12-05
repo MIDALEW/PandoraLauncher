@@ -1,6 +1,10 @@
 use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
 
-use bridge::{manual_download::{ManualCurseforgeDownload, ManualCurseforgeDownloadRequest}, message::MessageToBackend, notify_signal::KeepAliveNotifySignal};
+use bridge::{
+    manual_download::{ManualCurseforgeDownload, ManualCurseforgeDownloadRequest},
+    message::MessageToBackend,
+    notify_signal::KeepAliveNotifySignal,
+};
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Disableable, WindowExt,
@@ -11,7 +15,12 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::{component::{path_label::PathLabel, shrinking_text::ShrinkingText}, entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig};
+use crate::{
+    component::{path_label::PathLabel, shrinking_text::ShrinkingText},
+    entity::DataEntities,
+    icon::PandoraIcon,
+    interface_config::InterfaceConfig,
+};
 
 struct ManualCurseforgeDownloadsDialog {
     files: Arc<[ManualCurseforgeDownload]>,
@@ -35,7 +44,8 @@ pub fn open(request: ManualCurseforgeDownloadRequest, data: &DataEntities, windo
             auto_start_watching = true;
             saved.clone()
         } else {
-            let mut directory = directories::UserDirs::new().and_then(|dirs| dirs.download_dir().map(PathBuf::from))
+            let mut directory = directories::UserDirs::new()
+                .and_then(|dirs| dirs.download_dir().map(PathBuf::from))
                 .or_else(|| directories::BaseDirs::new().map(|dirs| dirs.home_dir().join("Downloads")))
                 .unwrap_or(PathBuf::from("."));
             if let Ok(canonicalize) = directory.canonicalize() {
@@ -44,7 +54,8 @@ pub fn open(request: ManualCurseforgeDownloadRequest, data: &DataEntities, windo
             directory
         }
     } else {
-        let mut directory = directories::UserDirs::new().and_then(|dirs| dirs.download_dir().map(PathBuf::from))
+        let mut directory = directories::UserDirs::new()
+            .and_then(|dirs| dirs.download_dir().map(PathBuf::from))
             .or_else(|| directories::BaseDirs::new().map(|dirs| dirs.home_dir().join("Downloads")))
             .unwrap_or(PathBuf::from("."));
         if let Ok(canonicalize) = directory.canonicalize() {
@@ -203,13 +214,9 @@ impl ManualCurseforgeDownloadsDialog {
         let close_download_tab = InterfaceConfig::get(cx).close_download_tab;
         let download_dir = self.download_dir();
         let backend_handle = self.backend_handle.clone();
-        let pending: Vec<ManualCurseforgeDownload> = self.files.iter()
-            .filter(|file| !self.completed.contains(&file.sha1))
-            .cloned()
-            .collect();
-        let urls: Vec<String> = pending.iter()
-            .map(|file| file.page_url.to_string())
-            .collect();
+        let pending: Vec<ManualCurseforgeDownload> =
+            self.files.iter().filter(|file| !self.completed.contains(&file.sha1)).cloned().collect();
+        let urls: Vec<String> = pending.iter().map(|file| file.page_url.to_string()).collect();
 
         if urls.is_empty() {
             return;
@@ -218,28 +225,28 @@ impl ManualCurseforgeDownloadsDialog {
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let url_refs: Vec<&str> = urls.iter().map(|url| url.as_str()).collect();
-            let launches = crate::browser::open_download_pages(
-                &url_refs,
-                download_dir.clone(),
-                executor.clone(),
-                true,
-            ).await;
-            let close_now = this.update(cx, |this, _| {
-                let close = this.close_when_launched;
-                this.close_when_launched = false;
-                close
-            }).unwrap_or(false);
+            let launches =
+                crate::browser::open_download_pages(&url_refs, download_dir.clone(), executor.clone(), true).await;
+            let close_now = this
+                .update(cx, |this, _| {
+                    let close = this.close_when_launched;
+                    this.close_when_launched = false;
+                    close
+                })
+                .unwrap_or(false);
             _ = this.update(cx, |this, cx| {
                 this.launches.extend(launches);
                 cx.notify();
             });
 
             if close_now {
-                let mut to_close = this.update(cx, |this, cx| {
-                    let launches = std::mem::take(&mut this.launches);
-                    cx.notify();
-                    launches
-                }).unwrap_or_default();
+                let mut to_close = this
+                    .update(cx, |this, cx| {
+                        let launches = std::mem::take(&mut this.launches);
+                        cx.notify();
+                        launches
+                    })
+                    .unwrap_or_default();
                 Self::close_launches(&mut to_close, close_download_tab).await;
             }
 
@@ -288,14 +295,15 @@ impl ManualCurseforgeDownloadsDialog {
                     }
                 }
 
-                let all_done = this.update(cx, |this, _| {
-                    this.files.iter().all(|file| this.completed.contains(&file.sha1))
-                }).unwrap_or(false);
+                let all_done = this
+                    .update(cx, |this, _| this.files.iter().all(|file| this.completed.contains(&file.sha1)))
+                    .unwrap_or(false);
                 if all_done {
                     break;
                 }
             }
-        }).detach();
+        })
+        .detach();
     }
 
     fn render(&mut self, modal: Dialog, window: &mut Window, cx: &mut Context<Self>) -> Dialog {
@@ -370,9 +378,7 @@ impl ManualCurseforgeDownloadsDialog {
         let max_list_height = window.viewport_size().height * 0.55;
         let list_height = px(self.files.len() as f32 * 48.0 + 4.0).min(max_list_height);
         let show_auto_close_note = InterfaceConfig::get(cx).close_download_tab;
-        let open_all = cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.open_all(cx)
-        });
+        let open_all = cx.listener(|this, _: &ClickEvent, _, cx| this.open_all(cx));
 
         let entity = cx.entity().downgrade();
 
@@ -380,52 +386,61 @@ impl ManualCurseforgeDownloadsDialog {
             let files = self.files.clone();
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 let download_dir = this.download_dir();
-                files[range.clone()].iter().map(|file| {
-                    let completed = this.completed.contains(&file.sha1);
-                    if completed {
-                        div().flex_shrink_0().text_color(cx.theme().success)
-                            .child(t::instance::content::manual_curseforge_downloads::downloaded()).into_any_element()
-                    } else {
-                        let url = file.page_url.clone();
-                        let entity = entity.clone();
-                        let download_dir = download_dir.clone();
-                        let open = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                            let url = url.clone();
+                files[range.clone()]
+                    .iter()
+                    .map(|file| {
+                        let completed = this.completed.contains(&file.sha1);
+                        if completed {
+                            div()
+                                .flex_shrink_0()
+                                .text_color(cx.theme().success)
+                                .child(t::instance::content::manual_curseforge_downloads::downloaded())
+                                .into_any_element()
+                        } else {
+                            let url = file.page_url.clone();
                             let entity = entity.clone();
                             let download_dir = download_dir.clone();
-                            cx.spawn(async move |cx| {
-                                let launch = crate::browser::open_download_page(url.as_ref(), download_dir, cx.background_executor().clone(), true).await;
-                                _ = entity.update(cx, |this, _| {
-                                    this.launches.push(launch);
-                                });
-                            }).detach();
-                        };
-                        h_flex()
-                            .w_full()
-                            .gap_2()
-                            .px_2()
-                            .items_center()
-                            .child(
-                                v_flex()
-                                    .whitespace_nowrap()
-                                    .overflow_x_hidden()
-                                    .flex_1()
-                                    .child(SharedString::from(&file.name))
-                                    .child(
-                                        div()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(ShrinkingText::new(SharedString::from(&file.filename))),
-                                    ),
-                            )
-                            .child(
-                                Button::new("open")
-                                    .icon(PandoraIcon::ExternalLink)
-                                    .on_click(open)
-                            )
-                            .h_12()
-                            .into_any_element()
-                    }
-                    }).collect::<Vec<gpui::AnyElement>>()
+                            let open = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                let url = url.clone();
+                                let entity = entity.clone();
+                                let download_dir = download_dir.clone();
+                                cx.spawn(async move |cx| {
+                                    let launch = crate::browser::open_download_page(
+                                        url.as_ref(),
+                                        download_dir,
+                                        cx.background_executor().clone(),
+                                        true,
+                                    )
+                                    .await;
+                                    _ = entity.update(cx, |this, _| {
+                                        this.launches.push(launch);
+                                    });
+                                })
+                                .detach();
+                            };
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .px_2()
+                                .items_center()
+                                .child(
+                                    v_flex()
+                                        .whitespace_nowrap()
+                                        .overflow_x_hidden()
+                                        .flex_1()
+                                        .child(SharedString::from(&file.name))
+                                        .child(
+                                            div()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(ShrinkingText::new(SharedString::from(&file.filename))),
+                                        ),
+                                )
+                                .child(Button::new("open").icon(PandoraIcon::ExternalLink).on_click(open))
+                                .h_12()
+                                .into_any_element()
+                        }
+                    })
+                    .collect::<Vec<gpui::AnyElement>>()
             })
         })
         .track_scroll(&self.scroll_handle)
@@ -440,17 +455,48 @@ impl ManualCurseforgeDownloadsDialog {
             .child(uniform_list)
             .vertical_scrollbar(&self.scroll_handle);
 
-        modal.title(t::instance::content::manual_curseforge_downloads::title())
-            .child(v_flex().gap_2().w_full().min_w_0().line_height(rems(1.2))
-                .child(div().w_full().whitespace_normal().child(t::instance::content::manual_curseforge_downloads::description()))
-                .when(show_auto_close_note, |this| {
-                    this.child(div().w_full().whitespace_normal().text_color(cx.theme().muted_foreground).child(t::instance::content::manual_curseforge_downloads::auto_close_note()))
-                })
-                .child(elements)
-            ).footer(h_flex().gap_2().w_full()
-                .child(Button::new("skip").flex_1().warning().label(t::common::skip()).on_click(move |_, window, cx| {
-                    window.close_dialog(cx);
-                }))
-                .child(Button::new("open-all").flex_1().info().icon(PandoraIcon::ExternalLink).label(t::instance::content::manual_curseforge_downloads::open_all()).on_click(open_all)))
+        modal
+            .title(t::instance::content::manual_curseforge_downloads::title())
+            .child(
+                v_flex()
+                    .gap_2()
+                    .w_full()
+                    .min_w_0()
+                    .line_height(rems(1.2))
+                    .child(
+                        div()
+                            .w_full()
+                            .whitespace_normal()
+                            .child(t::instance::content::manual_curseforge_downloads::description()),
+                    )
+                    .when(show_auto_close_note, |this| {
+                        this.child(
+                            div()
+                                .w_full()
+                                .whitespace_normal()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(t::instance::content::manual_curseforge_downloads::auto_close_note()),
+                        )
+                    })
+                    .child(elements),
+            )
+            .footer(
+                h_flex()
+                    .gap_2()
+                    .w_full()
+                    .child(Button::new("skip").flex_1().warning().label(t::common::skip()).on_click(
+                        move |_, window, cx| {
+                            window.close_dialog(cx);
+                        },
+                    ))
+                    .child(
+                        Button::new("open-all")
+                            .flex_1()
+                            .info()
+                            .icon(PandoraIcon::ExternalLink)
+                            .label(t::instance::content::manual_curseforge_downloads::open_all())
+                            .on_click(open_all),
+                    ),
+            )
     }
 }

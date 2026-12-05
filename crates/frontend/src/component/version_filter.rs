@@ -153,7 +153,10 @@ impl VersionFilter {
         selected: Option<Ustr>,
         cx: &App,
     ) -> Vec<VersionFilterItem> {
-        let mut items = vec![VersionFilterItem::new(t::instance::content::version_filter::any(), None)];
+        let mut items = vec![VersionFilterItem::new(
+            t::instance::content::version_filter::any(),
+            None,
+        )];
         if let Some(instance_version) = instance_version {
             items.push(VersionFilterItem::new(
                 t::instance::content::version_filter::instance(&instance_version),

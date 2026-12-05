@@ -198,12 +198,10 @@ impl AsMetadataResult<CurseforgeDescriptionResult> for FrontendMetadataState {
     fn result(&self) -> FrontendMetadataResult<'_, CurseforgeDescriptionResult> {
         match self {
             FrontendMetadataState::Loading => FrontendMetadataResult::Loading,
-            FrontendMetadataState::Loaded { result, alive, .. } => {
-                match result {
-                    Ok(MetadataResult::CurseforgeDescription(result)) => FrontendMetadataResult::Loaded(&*result),
-                    Ok(_) => FrontendMetadataResult::Error(t::system::metadata_error().into(), alive.clone()),
-                    Err(error) => FrontendMetadataResult::Error(SharedString::new(error.clone()), alive.clone()),
-                }
+            FrontendMetadataState::Loaded { result, alive, .. } => match result {
+                Ok(MetadataResult::CurseforgeDescription(result)) => FrontendMetadataResult::Loaded(&*result),
+                Ok(_) => FrontendMetadataResult::Error(t::system::metadata_error().into(), alive.clone()),
+                Err(error) => FrontendMetadataResult::Error(SharedString::new(error.clone()), alive.clone()),
             },
         }
     }

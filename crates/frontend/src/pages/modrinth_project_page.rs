@@ -293,10 +293,9 @@ impl Render for ModrinthProjectPage {
             let project_id_str = project.id.clone();
             // Modrinth calls a datapack project a mod. One with nothing but datapack builds is
             // installed as the datapack it is.
-            let datapack_only = project
-                .loaders
-                .as_deref()
-                .is_some_and(|loaders| !loaders.is_empty() && loaders.iter().all(|loader| *loader == ModrinthLoader::Datapack));
+            let datapack_only = project.loaders.as_deref().is_some_and(|loaders| {
+                !loaders.is_empty() && loaders.iter().all(|loader| *loader == ModrinthLoader::Datapack)
+            });
             let (project_type, preferred_loader) = if datapack_only {
                 (ModrinthProjectType::Datapack, Some(ModrinthLoader::Datapack))
             } else {

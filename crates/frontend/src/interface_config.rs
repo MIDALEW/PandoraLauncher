@@ -1,4 +1,11 @@
-use std::{cmp::Ordering, collections::HashMap, io::Write, path::{Path, PathBuf}, sync::Arc, time::Duration};
+use std::{
+    cmp::Ordering,
+    collections::HashMap,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use bridge::{
     handle::BackendHandle,
@@ -57,7 +64,11 @@ pub struct InterfaceConfig {
         deserialize_with = "schema::try_deserialize"
     )]
     pub font_size: Option<i32>,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty", deserialize_with = "schema::try_deserialize")]
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        deserialize_with = "schema::try_deserialize"
+    )]
     pub theme_color_overrides: HashMap<String, [u8; 4]>,
 
     // Window state
@@ -155,7 +166,11 @@ pub struct InterfaceConfig {
     pub close_download_tab: bool,
     /// Confirmed downloads folder for browser-assisted CurseForge fallback.
     /// After the user confirms once, subsequent sessions skip the picker.
-    #[serde(default, skip_serializing_if = "schema::skip_if_none", deserialize_with = "schema::try_deserialize")]
+    #[serde(
+        default,
+        skip_serializing_if = "schema::skip_if_none",
+        deserialize_with = "schema::try_deserialize"
+    )]
     pub manual_curseforge_downloads_dir: Option<PathBuf>,
     /// Whether browsing content for an instance starts out narrowed to the instance's own Minecraft
     /// version. Replaces `content_filter_version`, which was off by default.
