@@ -169,7 +169,8 @@ impl BackendState {
                             loader,
                             minecraft_version: version,
                             files: [file].into(),
-                        },
+                servers: Arc::new([]),
+            },
                         action.clone(),
                     )
                     .await;

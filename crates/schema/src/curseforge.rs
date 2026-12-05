@@ -60,17 +60,6 @@ pub struct CurseforgeModRequest {
     pub mod_id: u32,
 }
 
-/// A project's description, which CurseForge serves as HTML.
-#[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub struct CurseforgeDescriptionRequest {
-    pub mod_id: u32,
-}
-
-#[derive(Debug, Deserialize, Clone)]
-pub struct CurseforgeDescriptionResult {
-    pub data: Option<Arc<str>>,
-}
-
 #[derive(Debug, Deserialize, Clone)]
 pub struct CurseforgeModResult {
     pub data: CurseforgeModDetails,

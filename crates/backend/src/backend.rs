@@ -358,7 +358,7 @@ impl CachedMinecraftProfile {
 
 impl BackendState {
     pub async fn create_manual_curseforge_download_session(&self, files: Vec<ManualCurseforgeDownload>) {
-        self.manual_curseforge_downloads.start(files, self).await;
+        self.manual_curseforge_downloads.start(files, self, true).await;
     }
 
     async fn start(self, recv: BackendReceiver, watcher_rx: Receiver<notify_debouncer_full::DebounceEventResult>) {
@@ -1531,6 +1531,7 @@ impl BackendState {
                 loader,
                 minecraft_version,
                 files: content_install_files.into(),
+                servers: Arc::new([]),
             };
 
             if !manual_downloads.is_empty() {

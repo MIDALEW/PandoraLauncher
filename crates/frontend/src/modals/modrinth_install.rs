@@ -103,7 +103,7 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    open_with_servers(name, project_id, project_type, install_for, Arc::new([]), data, window, cx);
+    open_with_servers(name, project_id, project_type, install_for, game_version_hint, preferred_loader, Arc::new([]), data, window, cx);
 }
 
 pub fn open_with_servers(
@@ -111,6 +111,8 @@ pub fn open_with_servers(
     project_id: Arc<str>,
     project_type: ModrinthProjectType,
     install_for: Option<InstanceID>,
+    game_version_hint: Option<Ustr>,
+    preferred_loader: Option<ModrinthLoader>,
     servers: Arc<[bridge::install::InstallServer]>,
     data: &DataEntities,
     window: &mut Window,
@@ -136,7 +138,7 @@ pub fn open_with_servers(
             let servers = servers.clone();
             let _subscription = window.observe(&project_versions, cx, move |_, window, cx| {
                 window.close_all_dialogs(cx);
-                open_with_servers(name.clone(), project_id.clone(), project_type, install_for, servers.clone(), &data, window, cx);
+                open_with_servers(name.clone(), project_id.clone(), project_type, install_for, game_version_hint, preferred_loader, servers.clone(), &data, window, cx);
             });
             window.open_dialog(cx, move |dialog, _, _| {
                 let _ = &_subscription;
@@ -353,7 +355,7 @@ pub fn open_with_servers(
                     alive.await_notification().await;
                     _ = cx.update(|window, cx| {
                         window.close_all_dialogs(cx);
-                        open_with_servers(name.clone(), project_id.clone(), project_type, install_for, servers.clone(), &data, window, cx);
+                open_with_servers(name.clone(), project_id.clone(), project_type, install_for, game_version_hint, preferred_loader, servers.clone(), &data, window, cx);
                     });
                 })
             } else {

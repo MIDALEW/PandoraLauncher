@@ -146,7 +146,7 @@ impl CurseforgeProjectPage {
         let description = FrontendMetadata::request(
             &self.data.metadata,
             MetadataRequest::CurseforgeDescription(CurseforgeDescriptionRequest {
-                mod_id: self.project_id,
+                project_id: self.project_id,
             }),
             cx,
         );

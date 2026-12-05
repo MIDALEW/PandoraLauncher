@@ -193,175 +193,6 @@ impl BackendState {
                     });
                 }
             },
-            MessageToBackend::CreateServerInstance {
-                name,
-                server_type,
-                minecraft_version,
-                port,
-                extra_ports,
-                motd,
-                memory,
-                eula_accepted,
-                modal_action,
-            } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    let result = backend.create_server_instance(
-                        &name, server_type, &minecraft_version, port, extra_ports, motd, memory, eula_accepted,
-                    ).await;
-                    match result {
-                        Ok(_) => modal_action.set_finished(),
-                        Err(err) => {
-                            log::error!("Unable to create server instance: {err}");
-                            modal_action.set_finished_with_error(format!("{err:#}").into());
-                        },
-                    }
-                });
-            },
-            MessageToBackend::DeleteServerInstance { id, modal_action } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    backend.delete_server(id).await;
-                    modal_action.set_finished();
-                });
-            },
-            MessageToBackend::StartServerInstance { id, modal_action } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    backend.start_server(id, modal_action).await;
-                });
-            },
-            MessageToBackend::StopServerInstance { id } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    backend.stop_server(id).await;
-                });
-            },
-            MessageToBackend::RequestServerWorlds { id } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    let worlds = backend.server_worlds(id).await;
-                    backend.send.send(bridge::message::MessageToFrontend::ServerWorldsUpdated { id, worlds: worlds.into() });
-                });
-            },
-            MessageToBackend::CreateServerWorld { world, modal_action } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    backend.create_server_world(world).await;
-                    modal_action.set_finished();
-                    let worlds = backend.server_worlds(bridge::server::ServerInstanceID::dangling()).await;
-                    let _ = worlds;
-                });
-            },
-            MessageToBackend::SwitchServerWorld { id, world, modal_action } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    backend.switch_server_world(id, world.to_string()).await;
-                    modal_action.set_finished();
-                    let worlds = backend.server_worlds(id).await;
-                    backend.send.send(bridge::message::MessageToFrontend::ServerWorldsUpdated { id, worlds: worlds.into() });
-                });
-            },
-            MessageToBackend::DeleteServerWorld { id, world } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    backend.delete_server_world(id, world.to_string()).await;
-                    let worlds = backend.server_worlds(id).await;
-                    backend.send.send(bridge::message::MessageToFrontend::ServerWorldsUpdated { id, worlds: worlds.into() });
-                });
-            },
-            MessageToBackend::SendServerCommand { id, command, channel } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    let result = backend.send_server_command(id, command.to_string()).await;
-                    let _ = channel.send(result.map_err(|e| Arc::from(e.as_str())));
-                });
-            },
-            MessageToBackend::RequestServerStats { id } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    let stats = backend.server_stats(id).await;
-                    backend.send.send(bridge::message::MessageToFrontend::ServerStatsUpdated { id, stats });
-                });
-            },
-            MessageToBackend::RequestServerLog { id, tail } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    let lines = backend.server_log_tail(id, tail).await;
-                    backend.send.send(bridge::message::MessageToFrontend::ServerLogUpdated { id, lines: lines.into() });
-                });
-            },
-            MessageToBackend::RequestServerFiles { id } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    let files = backend.list_server_files(id).await;
-                    backend.send.send(bridge::message::MessageToFrontend::ServerFilesUpdated { id, files: files.into() });
-                });
-            },
-            MessageToBackend::ReadServerFile { id, path } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    let (content, error) = backend.read_server_file(id, path.clone()).await;
-                    backend.send.send(bridge::message::MessageToFrontend::ServerFileContent { id, path, content, error });
-                });
-            },
-            MessageToBackend::WriteServerFile { id, path, content } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    let (success, error) = backend.write_server_file(id, path.clone(), content).await;
-                    if success {
-                        backend.send.send_success(format!("Saved {path}"));
-                    } else {
-                        backend.send.send_error(error.clone().unwrap_or_else(|| "Unable to save file".into()).to_string());
-                    }
-                    let files = backend.list_server_files(id).await;
-                    backend.send.send(bridge::message::MessageToFrontend::ServerFileWritten { id, path: path.clone(), success, error: error.clone() });
-                    backend.send.send(bridge::message::MessageToFrontend::ServerFilesUpdated { id, files: files.into() });
-                });
-            },
-            MessageToBackend::SetServerInstanceConfiguration { id, port, motd, extra_ports, extra_env, memory, eula_accepted } => {
-                self.set_server_configuration(id, port, motd, extra_ports, extra_env, memory, eula_accepted).await;
-            },
-            MessageToBackend::RequestServerContent { id, content_folder } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    let content = backend.server_content(id, content_folder).await;
-                    backend.send.send(bridge::message::MessageToFrontend::ServerContentUpdated { id, content_folder, content: content.into() });
-                });
-            },
-            MessageToBackend::SetServerContentEnabled { id, content_folder, filenames, enabled } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    backend.set_server_content_enabled(id, content_folder, filenames, enabled).await;
-                    let content = backend.server_content(id, content_folder).await;
-                    backend.send.send(bridge::message::MessageToFrontend::ServerContentUpdated { id, content_folder, content: content.into() });
-                });
-            },
-            MessageToBackend::DeleteServerContent { id, content_folder, filenames } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    backend.delete_server_content(id, content_folder, filenames).await;
-                    let content = backend.server_content(id, content_folder).await;
-                    backend.send.send(bridge::message::MessageToFrontend::ServerContentUpdated { id, content_folder, content: content.into() });
-                });
-            },
-            MessageToBackend::InstallServerContent { id, content_folder, project_id, version_id, modal_action } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    backend.install_server_content_modrinth(id, content_folder, project_id, version_id, modal_action.clone()).await;
-                    let content = backend.server_content(id, content_folder).await;
-                    backend.send.send(bridge::message::MessageToFrontend::ServerContentUpdated { id, content_folder, content: content.into() });
-                });
-            },
-            MessageToBackend::InstallServerContentFromFile { id, content_folder, paths, modal_action } => {
-                let backend = self.clone();
-                tokio::spawn(async move {
-                    backend.install_server_content_from_file(id, content_folder, paths).await;
-                    let content = backend.server_content(id, content_folder).await;
-                    backend.send.send(bridge::message::MessageToFrontend::ServerContentUpdated { id, content_folder, content: content.into() });
-                    modal_action.set_finished();
-                });
-            },
             MessageToBackend::RequestLoadContentFolder { id, content_folder } => {
                 tokio::task::spawn(Instance::load_content(self.clone(), id, content_folder));
             },
@@ -633,7 +464,7 @@ impl BackendState {
                 let mut frozen_toggles: FxHashMap<InstanceContentID, (bool, Arc<Path>)> = FxHashMap::default();
 
                 for mod_id in mod_ids {
-                    if let Some((instance_mod, _folder)) = instance.try_get_content(mod_id) {
+                    if let Some((instance_mod, folder)) = instance.try_get_content(mod_id) {
                         if instance_mod.enabled == enabled {
                             continue;
                         }
@@ -701,7 +532,7 @@ impl BackendState {
             } => {
                 let mut instance_state = self.instance_state.write();
                 if let Some(instance) = instance_state.instances.get_mut(id)
-                    && let Some((instance_mod, _folder)) = instance.try_get_content(mod_id)
+                    && let Some((instance_mod, folder)) = instance.try_get_content(mod_id)
                 {
                     let Some(aux_path) = crate::fs::pandora_aux_path_for_content(instance_mod) else {
                         return;
@@ -833,7 +664,7 @@ impl BackendState {
             MessageToBackend::StartManualCurseforgeDownloads { files } => {
                 let this = self.clone();
                 tokio::spawn(async move {
-                    this.create_manual_curseforge_download_session(files, true).await;
+                    this.create_manual_curseforge_download_session(files).await;
                 });
             },
             MessageToBackend::StartManualCurseforgeDownloadForFile { project_id, file_id, sha1, filename: _, size: _, name } => {
@@ -853,7 +684,7 @@ impl BackendState {
 
                     let mut manual = ManualCurseforgeDownload::new(file, &project, sha1);
                     manual.name = name;
-                    this.create_manual_curseforge_download_session(vec![manual], true).await;
+                    this.create_manual_curseforge_download_session(vec![manual]).await;
                 });
             },
             MessageToBackend::ScanManualCurseforgeDownload { path } => {
@@ -940,7 +771,7 @@ impl BackendState {
                 let mut frozen_removed: FxHashSet<InstanceContentID> = FxHashSet::default();
 
                 for mod_id in mod_ids {
-                    let Some((instance_mod, _folder)) = instance.try_get_content(mod_id) else {
+                    let Some((instance_mod, folder)) = instance.try_get_content(mod_id) else {
                         self.send.send_error("Unable to delete mod, invalid id");
                         continue;
                     };
@@ -1713,6 +1544,11 @@ impl BackendState {
                         self.send.send_error(format!("Error while getting sync state: {error}"));
                     },
                 }
+            },
+            MessageToBackend::SetAllowModEditsWhileRunning { enabled } => {
+                self.config.lock().modify(|backend_config| {
+                    backend_config.allow_mod_edits_while_running = enabled;
+                });
             },
             MessageToBackend::SetSyncing { target, is_file, value } => {
                 let mut write = self.config.lock();

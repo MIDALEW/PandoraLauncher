@@ -466,6 +466,7 @@ impl BackendState {
                 loader,
                 minecraft_version,
                 files: install_files.into(),
+                servers: Arc::new([]),
             };
             this.install_content(content, modal_action.clone()).await;
             let had_error = modal_action.get_error_message().is_some();

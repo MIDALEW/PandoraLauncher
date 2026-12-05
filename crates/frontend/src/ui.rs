@@ -74,8 +74,6 @@ pub enum PageType {
     Skins,
     Modrinth {
         installing_for: Option<SharedString>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        installing_for_server: Option<SharedString>,
     },
     Curseforge {
         installing_for: Option<SharedString>,
@@ -84,13 +82,6 @@ pub enum PageType {
     Syncing,
     ModrinthProject {
         project_id: SharedString,
-        project_title: SharedString,
-        install_for: Option<SharedString>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        install_for_server: Option<SharedString>,
-    },
-    CurseforgeProject {
-        project_id: u32,
         project_title: SharedString,
         install_for: Option<SharedString>,
     },
@@ -117,8 +108,8 @@ impl PageType {
             PageType::Quickplay => t::quickplay::title().into(),
             PageType::Instances => t::instance::title().into(),
             PageType::Skins => t::skins::title().into(),
-            PageType::Modrinth { installing_for, installing_for_server } => {
-                if installing_for.is_some() || installing_for_server.is_some() {
+            PageType::Modrinth { installing_for } => {
+                if installing_for.is_some() {
                     t::instance::content::install::from_modrinth().into()
                 } else {
                     t::modrinth::name().into()
@@ -501,15 +492,6 @@ impl LauncherUI {
             PageType::Changelog => Ok(LauncherPage::Changelog(cx.new(|cx| ChangelogPage::new(data, window, cx)))),
             PageType::Settings => {
                 Ok(LauncherPage::Settings(crate::settings::SettingsRoot::new_embedded(data, window, cx)))
-            },
-            PageType::ServerInstance { ref name } => {
-                let Some(id) = crate::entity::server::ServerInstances::find_id_by_name(&data.servers, name, cx) else {
-                    return Err(PageType::Instances);
-                };
-
-                Ok(LauncherPage::ServerInstance(cx.new(|cx| {
-                    crate::pages::server_instance::page::ServerInstancePage::new(id, data, window, cx)
-                })))
             },
         }
     }

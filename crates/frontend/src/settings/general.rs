@@ -6,7 +6,7 @@ use gpui_component::{select::{Select, SelectEvent}, switch::Switch};
 use crate::{
     component::named_dropdown::{DropdownName, NamedDropdownItem, SearchableNamedDropdown},
     interface_config::InterfaceConfig,
-    settings::{SettingGroup, SettingItem, SettingItemWidget, SettingPage},
+    settings::{SettingGroup, SettingItem, SettingItemWidget, SettingPage, appearance::create_live_game_output_dropdown},
 };
 
 pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {

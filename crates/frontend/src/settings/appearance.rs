@@ -259,7 +259,7 @@ fn create_theme_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget
     SettingItemWidget::Any(Rc::new(move |_, _| Select::new(&dropdown).menu_width(px(200.0)).into_any_element()))
 }
 
-fn create_live_game_output_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget {
+pub(crate) fn create_live_game_output_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget {
     let options = vec![
         NamedDropdownItem {
             name: DropdownName::translated(

@@ -16,6 +16,5 @@ pub mod modal_action;
 pub mod notify_signal;
 pub mod quit;
 pub mod safe_path;
-pub mod server;
 pub mod serial;
 pub mod server_sync;

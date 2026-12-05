@@ -1242,7 +1242,7 @@ impl BackendState {
             let files = vec![manual.clone()];
             let backend = self.clone();
             let join = tokio::spawn(async move {
-                backend.create_manual_curseforge_download_session(files, true).await;
+                backend.create_manual_curseforge_download_session(files).await;
             });
 
             loop {
@@ -1554,7 +1554,7 @@ impl BackendState {
         } else {
             _ = futures::join! {
                 futures::future::try_join_all(tasks),
-                self.create_manual_curseforge_download_session(manual_downloads, true),
+                self.create_manual_curseforge_download_session(manual_downloads),
             };
         }
 

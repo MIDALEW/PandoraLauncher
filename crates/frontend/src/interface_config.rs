@@ -105,7 +105,6 @@ pub struct InterfaceConfig {
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_shaders_sort_enabled_first: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
-    #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_datapacks_sort_key: InstanceContentSortKey,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_datapacks_sort_enabled_first: bool,

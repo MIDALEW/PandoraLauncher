@@ -984,35 +984,6 @@ impl<'a> MetadataItem for CurseforgeModMetadataItem<'a> {
 }
 
 #[derive(Debug)]
-pub struct CurseforgeDescriptionMetadataItem<'a>(pub &'a schema::curseforge::CurseforgeDescriptionRequest);
-
-impl<'a> MetadataItem for CurseforgeDescriptionMetadataItem<'a> {
-    type T = schema::curseforge::CurseforgeDescriptionResult;
-
-    fn request(&self, client: &reqwest::Client) -> RequestBuilder {
-        client
-            .get(format!("https://api.curseforge.com/v1/mods/{}/description", self.0.mod_id))
-            .header("x-api-key", CURSEFORGE_API_KEY)
-    }
-
-    fn host(&self) -> &str {
-        "api.curseforge.com"
-    }
-
-    fn expires(&self) -> bool {
-        true
-    }
-
-    fn state(&self, states: &mut MetadataManagerStates) -> MetaStateWrapper<Self::T> {
-        states.curseforge_descriptions.entry(self.0.clone()).or_default().clone()
-    }
-
-    fn deserialize(bytes: &[u8]) -> Result<Self::T, MetaLoadError> {
-        Ok(serde_json::from_slice(bytes)?)
-    }
-}
-
-#[derive(Debug)]
 pub struct CurseforgeProjectItem {
     pub project_id: u32,
 }

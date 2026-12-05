@@ -246,6 +246,11 @@ pub enum MessageToBackend {
         from_index: usize,
         to_index: usize,
     },
+    AddServer {
+        id: InstanceID,
+        name: Arc<str>,
+        address: Arc<str>,
+    },
     RequestLoadContentFolder {
         id: InstanceID,
         content_folder: ContentFolder,
@@ -311,6 +316,11 @@ pub enum MessageToBackend {
         modal_action: ModalAction,
     },
     DownloadAllMetadata,
+    GenerateMetadata {
+        instance: InstanceID,
+        content_ids: Vec<InstanceContentID>,
+        modal_action: ModalAction
+    },
     UpdateCheck {
         instance: InstanceID,
         modal_action: ModalAction,
@@ -367,6 +377,9 @@ pub enum MessageToBackend {
     /// The notes of every release, newest first.
     GetReleaseNotes {
         channel: tokio::sync::oneshot::Sender<Result<Arc<[ReleaseNotes]>, Arc<str>>>,
+    },
+    SetAllowModEditsWhileRunning {
+        enabled: bool,
     },
     SetSyncing {
         target: Arc<str>,

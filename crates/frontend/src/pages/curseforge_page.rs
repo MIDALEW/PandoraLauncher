@@ -1034,7 +1034,8 @@ impl PrimaryAction {
                                         reason: ContentInstallReason::Standalone,
                                     }]
                                     .into(),
-                                };
+                servers: Arc::new([]),
+            };
 
                                 crate::root::start_install(content_install, &data.backend_handle, window, cx);
                             },
@@ -1059,7 +1060,8 @@ impl PrimaryAction {
                             reason: ContentInstallReason::Standalone,
                         }]
                         .into(),
-                    };
+                servers: Arc::new([]),
+            };
 
                     crate::root::start_install(content_install, &data.backend_handle, window, cx);
                 },

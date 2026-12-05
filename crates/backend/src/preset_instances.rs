@@ -127,6 +127,7 @@ impl BackendState {
                 loader,
                 minecraft_version,
                 files,
+                servers: Arc::new([]),
             };
             self.install_content(install, modal_action.clone()).await;
 

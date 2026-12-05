@@ -303,6 +303,7 @@ fn search_placeholder(project_type: ModrinthProjectType) -> &'static str {
         ModrinthProjectType::Resourcepack => t::instance::content::search::resourcepack(),
         ModrinthProjectType::Shader => t::instance::content::search::shader(),
         ModrinthProjectType::Datapack => "Search datapacks...",
+        ModrinthProjectType::Server => t::common::search(),
         ModrinthProjectType::Other => t::common::search(),
     }
 }
@@ -661,6 +662,7 @@ impl ModrinthSearchPage {
             ModrinthProjectType::Resourcepack => "resourcepack",
             ModrinthProjectType::Shader => "shader",
             ModrinthProjectType::Datapack => "datapack",
+            ModrinthProjectType::Server => "server",
         };
 
         let offset = if self.pending_clear { 0 } else { self.hits.len() };
@@ -1276,7 +1278,8 @@ impl PrimaryAction {
                                     reason: ContentInstallReason::Standalone,
                                 }]
                                 .into(),
-                            };
+                servers: Arc::new([]),
+            };
 
                             crate::root::start_install(content_install, &data.backend_handle, window, cx);
                         },
@@ -1305,7 +1308,8 @@ impl PrimaryAction {
                         reason: ContentInstallReason::Standalone,
                     }]
                     .into(),
-                };
+                servers: Arc::new([]),
+            };
 
                 crate::root::start_install(content_install, &data.backend_handle, window, cx);
             },
@@ -1560,6 +1564,7 @@ impl Render for ModrinthSearchPage {
             ModrinthProjectType::Resourcepack => FILTER_RESOURCEPACK_CATEGORIES,
             ModrinthProjectType::Shader => FILTER_SHADERPACK_CATEGORIES,
             ModrinthProjectType::Datapack => FILTER_DATAPACK_CATEGORIES,
+            ModrinthProjectType::Server => &[],
             ModrinthProjectType::Other => &[],
         };
 

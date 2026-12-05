@@ -382,7 +382,7 @@ impl ManualCurseforgeDownloadsDialog {
                 let download_dir = this.download_dir();
                 files[range.clone()].iter().map(|file| {
                     let completed = this.completed.contains(&file.sha1);
-                    let trailing = if completed {
+                    if completed {
                         div().flex_shrink_0().text_color(cx.theme().success)
                             .child(t::instance::content::manual_curseforge_downloads::downloaded()).into_any_element()
                     } else {
@@ -417,12 +417,15 @@ impl ManualCurseforgeDownloadsDialog {
                                             .child(ShrinkingText::new(SharedString::from(&file.filename))),
                                     ),
                             )
-                            .child(trailing)
+                            .child(
+                                Button::new("open")
+                                    .icon(PandoraIcon::ExternalLink)
+                                    .on_click(open)
+                            )
                             .h_12()
                             .into_any_element()
-                    };
-                    })
-                    .collect()
+                    }
+                    }).collect::<Vec<gpui::AnyElement>>()
             })
         })
         .track_scroll(&self.scroll_handle)

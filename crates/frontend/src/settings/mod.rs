@@ -609,7 +609,8 @@ impl SettingsRoot {
                                     .child(v_flex().text_sm().child((item.title)()).child(
                                         div().text_color(cx.theme().muted_foreground).child((item.description)()),
                                     ))
-                                    .child(widget),
+                                    .child(widget)
+                                    .into_any_element(),
                             );
                             continue;
                         },
