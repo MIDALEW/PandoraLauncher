@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-bollard.workspace = true
 auth.workspace = true
 tokio.workspace = true
 serde.workspace = true
@@ -61,7 +60,6 @@ scopeguard.workspace = true
 hickory-resolver.workspace = true
 command.workspace = true
 reflink-copy.workspace = true
-server_instance.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 junction.workspace = true

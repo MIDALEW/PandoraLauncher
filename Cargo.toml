@@ -9,7 +9,6 @@ members = [
   "crates/nbt",
   "crates/schema",
   "crates/auth",
-  "crates/server_instance",
 ]
 
 default-members = ["crates/pandora_launcher"]
@@ -39,8 +38,6 @@ bridge = { path = "crates/bridge" }
 command = { path = "crates/command" }
 frontend = { path = "crates/frontend" }
 schema = { path = "crates/schema" }
-server_instance = { path = "crates/server_instance" }
-bollard = { version = "0.21", features = ["pipe"] }
 t = { path = "crates/t" }
 nbt = { path = "crates/nbt" }
 reqwest_client = { path = "crates/reqwest_client" }

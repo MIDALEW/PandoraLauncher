@@ -20,4 +20,3 @@ parking_lot.workspace = true
 once_cell.workspace = true
 directories.workspace = true
 serde.workspace = true
-server_instance = { path = "../server_instance" }

@@ -45,7 +45,6 @@ itertools.workspace = true
 command.workspace = true
 hex.workspace = true
 enum-map.workspace = true
-server_instance.workspace = true
 casefold.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
