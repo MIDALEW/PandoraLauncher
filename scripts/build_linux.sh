@@ -45,7 +45,7 @@ PACKAGER_CONFIG='{'\
 '  "icons": ["package/windows_icons/icon_16x16.png", "package/windows_icons/icon_32x32.png", "package/windows_icons/icon_48x48.png", "package/windows_icons/icon_256x256.png"]'\
 '}'
 
-env -u CARGO_PACKAGER_SIGN_PRIVATE_KEY cargo packager --config "$PACKAGER_CONFIG" &
+env -u CARGO_PACKAGER_SIGN_PRIVATE_KEY APPIMAGE_EXTRACT_AND_RUN=1 cargo packager --config "$PACKAGER_CONFIG" &
 PACKAGER_PID=$!
 
 while kill -0 "$PACKAGER_PID" 2>/dev/null; do

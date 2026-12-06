@@ -52,7 +52,10 @@ for apprun_name in AppRun AppRun-x86_64; do
 done
 
 # Package
-env -u CARGO_PACKAGER_SIGN_PRIVATE_KEY \
+# APPIMAGE_EXTRACT_AND_RUN=1 makes all AppImages (linuxdeploy, appimagetool)
+# extract and run instead of mounting via FUSE, which doesn't work inside
+# the Arch container used by CI.
+env -u CARGO_PACKAGER_SIGN_PRIVATE_KEY APPIMAGE_EXTRACT_AND_RUN=1 \
     cargo packager --config "{
         \"name\": \"pandora-launcher\",
         \"outDir\": \"./dist\",
