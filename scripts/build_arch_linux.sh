@@ -55,7 +55,9 @@ done
 # APPIMAGE_EXTRACT_AND_RUN=1 makes all AppImages (linuxdeploy, appimagetool)
 # extract and run instead of mounting via FUSE, which doesn't work inside
 # the Arch container used by CI.
-env -u CARGO_PACKAGER_SIGN_PRIVATE_KEY APPIMAGE_EXTRACT_AND_RUN=1 \
+# NO_STRIP=1 skips stripping in linuxdeploy, which fails on Arch's newer
+# glibc libraries that use .relr.dyn sections the bundled strip doesn't understand.
+env -u CARGO_PACKAGER_SIGN_PRIVATE_KEY APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 \
     cargo packager --config "{
         \"name\": \"pandora-launcher\",
         \"outDir\": \"./dist\",
