@@ -378,9 +378,6 @@ pub enum MessageToBackend {
     GetReleaseNotes {
         channel: tokio::sync::oneshot::Sender<Result<Arc<[ReleaseNotes]>, Arc<str>>>,
     },
-    SetAllowModEditsWhileRunning {
-        enabled: bool,
-    },
     SetSyncing {
         target: Arc<str>,
         is_file: bool,

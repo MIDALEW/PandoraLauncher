@@ -22,7 +22,7 @@ use bridge::{
 };
 use futures::TryFutureExt;
 use rand::RngCore;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use schema::{
     auxiliary::AuxiliaryContentMeta,
     content::{ContentInstallReason, ContentSource},
@@ -523,20 +523,9 @@ impl BackendState {
                     return;
                 };
 
-                let mut cannot_modify_while_running = false;
-                let mut frozen_toggles: FxHashMap<InstanceContentID, (bool, Arc<Path>)> = FxHashMap::default();
-
                 for mod_id in mod_ids {
-                    if let Some((instance_mod, folder)) = instance.try_get_content(mod_id) {
+                    if let Some((instance_mod, _folder)) = instance.try_get_content(mod_id) {
                         if instance_mod.enabled == enabled {
-                            continue;
-                        }
-
-                        if folder == ContentFolder::Mods
-                            && !instance.processes.is_empty()
-                            && !self.config.lock().get().allow_mod_edits_while_running
-                        {
-                            cannot_modify_while_running = true;
                             continue;
                         }
 
@@ -549,39 +538,10 @@ impl BackendState {
                             new_path.set_extension("");
                         };
 
-                        // Mirror the toggle into the `original_mods/` backup so it survives the
-                        // restore performed when the instance stops.
-                        let backup_rename = (folder == ContentFolder::Mods)
-                            .then(|| instance.frozen_mods_backup_path(&live_path))
-                            .flatten()
-                            .map(|backup_old| {
-                                let mut backup_new = backup_old.clone();
-                                if was_enabled {
-                                    backup_new.add_extension("disabled");
-                                } else {
-                                    backup_new.set_extension("");
-                                }
-                                (backup_old, backup_new)
-                            });
-
                         let _ = std::fs::rename(&live_path, &new_path);
-                        let new_path: Arc<Path> = Arc::from(new_path);
-                        if let Some((backup_old, backup_new)) = backup_rename {
-                            let _ = std::fs::rename(&backup_old, &backup_new);
-                            frozen_toggles.insert(mod_id, (enabled, new_path));
-                        }
                     }
                 }
 
-                // The frozen mods list isn't re-read from disk while running, so update the
-                // cached summaries directly to reflect the toggles in the UI.
-                if !frozen_toggles.is_empty() {
-                    instance.apply_frozen_mod_toggles(self, &frozen_toggles);
-                }
-
-                if cannot_modify_while_running {
-                    self.send.send_warning("Cannot modify mods folder while instance is running");
-                }
                 self.send.send(MessageToFrontend::Refresh);
             },
             MessageToBackend::SetContentChildEnabled {
@@ -595,26 +555,10 @@ impl BackendState {
             } => {
                 let mut instance_state = self.instance_state.write();
                 if let Some(instance) = instance_state.instances.get_mut(id)
-                    && let Some((instance_mod, folder)) = instance.try_get_content(mod_id)
+                    && let Some((instance_mod, _folder)) = instance.try_get_content(mod_id)
                 {
                     let Some(aux_path) = crate::fs::pandora_aux_path_for_content(instance_mod) else {
                         return;
-                    };
-
-                    if folder == ContentFolder::Mods
-                        && !instance.processes.is_empty()
-                        && !self.config.lock().get().allow_mod_edits_while_running
-                    {
-                        self.send.send_warning("Cannot modify mods folder while instance is running");
-                        return;
-                    }
-
-                    // While running, the aux file lives in the throwaway live mods folder and is
-                    // wiped on stop; mirror it into `original_mods/` so the change persists.
-                    let backup_aux_path = if folder == ContentFolder::Mods {
-                        instance.frozen_mods_backup_path(&aux_path)
-                    } else {
-                        None
                     };
 
                     let mut aux: AuxiliaryContentMeta = crate::fs::read_json(&aux_path).unwrap_or_default();
@@ -671,11 +615,6 @@ impl BackendState {
                         if let Err(err) = crate::fs::write_safe(&aux_path, &bytes) {
                             log::error!("Unable to save aux meta: {err:?}");
                             self.send.send_error("Unable to save aux meta");
-                        }
-                        if let Some(backup_aux_path) = &backup_aux_path {
-                            if let Err(err) = crate::fs::write_safe(backup_aux_path, &bytes) {
-                                log::error!("Unable to save aux meta backup: {err:?}");
-                            }
                         }
                     }
 
@@ -839,53 +778,19 @@ impl BackendState {
                     return;
                 };
 
-                let mut cannot_modify_while_running = false;
-                let mut frozen_removed: FxHashSet<InstanceContentID> = FxHashSet::default();
-
                 for mod_id in mod_ids {
-                    let Some((instance_mod, folder)) = instance.try_get_content(mod_id) else {
+                    let Some((instance_mod, _folder)) = instance.try_get_content(mod_id) else {
                         self.send.send_error("Unable to delete mod, invalid id");
                         continue;
                     };
 
-                    if folder == ContentFolder::Mods
-                        && !instance.processes.is_empty()
-                        && !self.config.lock().get().allow_mod_edits_while_running
-                    {
-                        cannot_modify_while_running = true;
-                        continue;
-                    }
-
                     let live_path = instance_mod.path.clone();
                     let aux_path = crate::fs::pandora_aux_path_for_content(instance_mod);
-                    // While the instance is running the live mods folder is a throwaway copy
-                    // that gets restored from `original_mods/` on stop, so mirror the delete
-                    // into the backup folder to make it persist.
-                    let backup_path = (folder == ContentFolder::Mods)
-                        .then(|| instance.frozen_mods_backup_path(&live_path))
-                        .flatten();
-                    let backup_aux_path = match (folder, &aux_path) {
-                        (ContentFolder::Mods, Some(aux_path)) => instance.frozen_mods_backup_path(aux_path),
-                        _ => None,
-                    };
 
                     _ = std::fs::remove_file(&live_path);
                     if let Some(aux_path) = &aux_path {
                         _ = std::fs::remove_file(aux_path);
                     }
-                    if let Some(backup_path) = backup_path {
-                        _ = std::fs::remove_file(&backup_path);
-                        frozen_removed.insert(mod_id);
-                    }
-                    if let Some(backup_aux_path) = backup_aux_path {
-                        _ = std::fs::remove_file(&backup_aux_path);
-                    }
-                }
-
-                // The frozen mods list isn't re-read from disk while running, so update the
-                // cached summaries directly to reflect the deletions in the UI.
-                if !frozen_removed.is_empty() {
-                    instance.remove_frozen_mods_summaries(self, &frozen_removed);
                 }
             },
             MessageToBackend::GenerateMetadata {
@@ -907,10 +812,9 @@ impl BackendState {
 
                 // Two builds of the same mod share an auxiliary file, so each file is edited once
                 let mut edited: FxHashSet<PathBuf> = FxHashSet::default();
-                let mut frozen_edited: FxHashSet<PathBuf> = FxHashSet::default();
 
                 for content_id in content_ids {
-                    let Some((summary, folder)) = instance.try_get_content(content_id) else {
+                    let Some((summary, _folder)) = instance.try_get_content(content_id) else {
                         continue;
                     };
                     let Some(aux_path) = crate::fs::pandora_aux_path_for_content(summary) else {
@@ -920,33 +824,13 @@ impl BackendState {
                         continue;
                     }
 
-                    // A label only changes how the list looks, so unlike toggling or deleting it's
-                    // allowed while the instance runs. The live mods folder is then a throwaway copy
-                    // without any auxiliary files, so the edit goes to the `original_mods/` backup
-                    // that is put back when the instance stops.
-                    let frozen = folder == ContentFolder::Mods && instance.frozen_mods_folder;
-                    let target = if frozen {
-                        instance.frozen_mods_backup_path(&aux_path).unwrap_or_else(|| aux_path.clone())
-                    } else {
-                        aux_path.clone()
-                    };
-
-                    match crate::fs::edit_aux_file(&target, |aux| edit.apply_local(&mut aux.label)) {
-                        Ok(true) if frozen => {
-                            frozen_edited.insert(aux_path);
-                        },
+                    match crate::fs::edit_aux_file(&aux_path, |aux| edit.apply_local(&mut aux.label)) {
                         Ok(_) => {},
                         Err(err) => {
-                            log::error!("Unable to save content label to {target:?}: {err:?}");
+                            log::error!("Unable to save content label to {aux_path:?}: {err:?}");
                             self.send.send_error("Unable to save content label");
                         },
                     }
-                }
-
-                // The frozen mods list isn't re-read from disk while running; anything else is
-                // picked up by the folder watcher
-                if !frozen_edited.is_empty() {
-                    instance.refresh_frozen_mods_aux(self, &frozen_edited);
                 }
             },
             MessageToBackend::SetContentChildLabel {
@@ -959,31 +843,21 @@ impl BackendState {
                 let Some(instance) = instance_state.instances.get_mut(id) else {
                     return;
                 };
-                let Some((summary, folder)) = instance.try_get_content(content_id) else {
+                let Some((summary, _folder)) = instance.try_get_content(content_id) else {
                     return;
                 };
                 let Some(aux_path) = crate::fs::pandora_aux_path_for_content(summary) else {
                     return;
                 };
 
-                let frozen = folder == ContentFolder::Mods && instance.frozen_mods_folder;
-                let target = if frozen {
-                    instance.frozen_mods_backup_path(&aux_path).unwrap_or_else(|| aux_path.clone())
-                } else {
-                    aux_path.clone()
-                };
-
-                let result = crate::fs::edit_aux_file(&target, |aux| {
+                let result = crate::fs::edit_aux_file(&aux_path, |aux| {
                     schema::content_label::edit_child_label(&mut aux.child_labels, &child_keys, &edit)
                 });
 
                 match result {
-                    Ok(true) if frozen => {
-                        instance.refresh_frozen_mods_aux(self, &FxHashSet::from_iter([aux_path]));
-                    },
                     Ok(_) => {},
                     Err(err) => {
-                        log::error!("Unable to save content label to {target:?}: {err:?}");
+                        log::error!("Unable to save content label to {aux_path:?}: {err:?}");
                         self.send.send_error("Unable to save content label");
                     },
                 }
@@ -1619,11 +1493,6 @@ impl BackendState {
                         self.send.send_error(format!("Error while getting sync state: {error}"));
                     },
                 }
-            },
-            MessageToBackend::SetAllowModEditsWhileRunning { enabled } => {
-                self.config.lock().modify(|backend_config| {
-                    backend_config.allow_mod_edits_while_running = enabled;
-                });
             },
             MessageToBackend::SetSyncing { target, is_file, value } => {
                 let mut write = self.config.lock();

@@ -61,25 +61,6 @@ pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {
                         ..Default::default()
                     },
                     SettingItem {
-                        title: t::settings::general::general::allow_mod_edits_while_running,
-                        description: t::settings::general::general::allow_mod_edits_while_running_desc,
-                        widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
-                            Switch::new("allow-mod-edits-while-running")
-                                .checked(backend.allow_mod_edits_while_running)
-                                .on_click(cx.listener(|root, val, _, cx| {
-                                    let Some(backend) = root.backend_config().cloned() else {
-                                        return;
-                                    };
-                                    if backend.allow_mod_edits_while_running == *val {
-                                        return;
-                                    }
-                                    root.set_allow_mod_edits_while_running(*val, cx);
-                                }))
-                                .into_any_element()
-                        })),
-                        ..Default::default()
-                    },
-                    SettingItem {
                         title: t::settings::general::general::quick_delete_skins,
                         description: t::settings::general::general::quick_delete_skins_desc,
                         widget: SettingItemWidget::Switch(
