@@ -16,6 +16,19 @@ mkdir -p dist
 mv target/x86_64-unknown-linux-gnu/release/pandora_launcher dist/PandoraLauncher-Linux-x86_64
 
 cargo install cargo-packager
+
+# cargo-packager 0.11.8 caches the AppImage AppRun as 0764, and the current
+# appimagetool refuses an AppDir whose AppRun others cannot execute. Pre-fetch
+# the same AppRun into cargo-packager's tool cache as 0755 so the copy placed
+# in the AppDir is executable by every user.
+APPRUN_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+mkdir -p "$APPRUN_CACHE"
+if [ ! -f "$APPRUN_CACHE/AppRun" ]; then
+    curl -fsSL -o "$APPRUN_CACHE/AppRun" \
+        "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64"
+fi
+chmod 0755 "$APPRUN_CACHE/AppRun"
+
 env -u CARGO_PACKAGER_SIGN_PRIVATE_KEY cargo packager --config '{'\
 '  "name": "pandora-launcher",'\
 '  "outDir": "./dist",'\
