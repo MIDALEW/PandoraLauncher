@@ -1,4 +1,6 @@
-this is my opinionated fork of pandora launcher https://github.com/Moulberry/PandoraLauncher.git 
+this is my opinionated fork of pandora launcher https://github.com/Moulberry/PandoraLauncher.git
+
+this fork also merges code from Pandora Launcher Enhanced https://github.com/castledking/PandoraLauncher-Enhanced.git
 
 # Pandora Launcher
 
