@@ -245,6 +245,8 @@ pub struct InterfaceConfig {
     pub skin_animation: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub snow_effect: bool,
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub background_enabled: bool,
 
     // Groups as they were stored before upstream moved group membership onto the instance itself.
     // Kept only so `migrate_instance_groups` can carry them over, and cleared once it has.
@@ -654,6 +656,7 @@ impl Default for InterfaceConfig {
             custom_background: None,
             skin_animation: true,
             snow_effect: false,
+            background_enabled: true,
         }
     }
 }

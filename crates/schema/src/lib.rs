@@ -54,6 +54,10 @@ pub fn skip_if_default<T: Default + PartialEq>(value: &T) -> bool {
     value == &T::default()
 }
 
+pub fn skip_if_not_default_true(value: &bool) -> bool {
+    !*value
+}
+
 pub fn skip_if_none<T>(value: &Option<T>) -> bool {
     value.is_none()
 }

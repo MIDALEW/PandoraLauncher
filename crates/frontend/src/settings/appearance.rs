@@ -168,6 +168,15 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
                 title: Some(t::settings::appearance::background),
                 items: vec![
                     SettingItem {
+                        title: t::settings::appearance::background::enabled,
+                        description: t::settings::appearance::background::enabled_desc,
+                        widget: SettingItemWidget::Switch(
+                            |cfg| cfg.background_enabled,
+                            |cfg, val| cfg.background_enabled = val,
+                        ),
+                        ..Default::default()
+                    },
+                    SettingItem {
                         title: t::settings::appearance::background::animated,
                         description: t::settings::appearance::background::animated_desc,
                         widget: SettingItemWidget::Switch(

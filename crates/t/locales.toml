@@ -4902,11 +4902,6 @@ en = "Quick delete skins"
 en = "Shift+Click the delete skin button to skip the confirmation"
 de = "Shift+Klick um Skin-Löschungsbestätigung zu überspringen"
 hu = "Shift+Katt a skin törlésének megerősítésének az átlépéséhez"
-[settings.general.general.allow_modify_while_running]
-en = "Allow modifying mods while instance is running"
-de = "Erlaube Änderungen an Mods während die Instanz läuft"
-[settings.general.general.allow_modify_while_running_desc]
-en = "Allow adding, removing and toggling mods while the instance is running"
 [settings.general.general.live_game_output_display]
 en = "Live game output display"
 tr = "Canlı oyun çıktısı görünümü"
@@ -5175,6 +5170,10 @@ en = "Show sidebar icons"
 en = "Show icons on the sidebar next to the text"
 [settings.appearance.background]
 en = "Background"
+[settings.appearance.background.enabled]
+en = "Background"
+[settings.appearance.background.enabled_desc]
+en = "Show the animated background behind the quickplay page"
 [settings.appearance.background.animated]
 en = "Animations"
 [settings.appearance.background.animated_desc]

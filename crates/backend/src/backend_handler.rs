@@ -534,7 +534,7 @@ impl BackendState {
 
                         if folder == ContentFolder::Mods
                             && !instance.processes.is_empty()
-                            && !self.config.lock().get().allow_modify_while_running
+                            && !self.config.lock().get().allow_mod_edits_while_running
                         {
                             cannot_modify_while_running = true;
                             continue;
@@ -603,7 +603,7 @@ impl BackendState {
 
                     if folder == ContentFolder::Mods
                         && !instance.processes.is_empty()
-                        && !self.config.lock().get().allow_modify_while_running
+                        && !self.config.lock().get().allow_mod_edits_while_running
                     {
                         self.send.send_warning("Cannot modify mods folder while instance is running");
                         return;
@@ -850,7 +850,7 @@ impl BackendState {
 
                     if folder == ContentFolder::Mods
                         && !instance.processes.is_empty()
-                        && !self.config.lock().get().allow_modify_while_running
+                        && !self.config.lock().get().allow_mod_edits_while_running
                     {
                         cannot_modify_while_running = true;
                         continue;

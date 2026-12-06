@@ -339,7 +339,7 @@ impl BackendState {
 
                 if instance_running
                     && target_path.starts_with(&mods_dir)
-                    && !self.config.lock().get().allow_modify_while_running
+                    && !self.config.lock().get().allow_mod_edits_while_running
                 {
                     cannot_modify_while_running = true;
                     continue;

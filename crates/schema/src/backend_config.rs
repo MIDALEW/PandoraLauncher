@@ -10,7 +10,7 @@ use crate::instance::{
     is_default_jvm_flags_configuration, is_default_memory_configuration,
 };
 
-#[derive(Debug, Default, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct BackendConfig {
     #[serde(
         default,
@@ -32,12 +32,6 @@ pub struct BackendConfig {
     pub proxy: ProxyConfig,
     #[serde(
         default,
-        skip_serializing_if = "crate::skip_if_default",
-        deserialize_with = "crate::try_deserialize"
-    )]
-    pub allow_modify_while_running: bool,
-    #[serde(
-        default,
         deserialize_with = "crate::try_deserialize",
         skip_serializing_if = "is_default_memory_configuration"
     )]
@@ -56,9 +50,12 @@ pub struct BackendConfig {
     pub jvm_binary: Option<InstanceJvmBinaryConfiguration>,
     /// Allow installing, deleting and updating mods while the game is running.
     ///
-    /// When disabled (default) the mods folder is frozen while the game runs, meaning any
+    /// When disabled the mods folder is frozen while the game runs, meaning any
     /// changes made to it are reverted once the game stops.
-    #[serde(default, skip_serializing_if = "crate::skip_if_default")]
+    #[serde(
+        default = "crate::default_true",
+        skip_serializing_if = "crate::skip_if_not_default_true"
+    )]
     pub allow_mod_edits_while_running: bool,
     #[serde(
         default,
@@ -72,6 +69,22 @@ pub struct BackendConfig {
         deserialize_with = "crate::try_deserialize"
     )]
     pub server_defaults: ServerDefaults,
+}
+
+impl Default for BackendConfig {
+    fn default() -> Self {
+        Self {
+            sync_targets: SyncTargets::default(),
+            dont_open_game_output_when_launching: false,
+            proxy: ProxyConfig::default(),
+            memory: None,
+            jvm_flags: None,
+            jvm_binary: None,
+            allow_mod_edits_while_running: true,
+            java_runtime: None,
+            server_defaults: ServerDefaults::default(),
+        }
+    }
 }
 
 /// What every server the launcher creates starts out with, so the same people don't have to be

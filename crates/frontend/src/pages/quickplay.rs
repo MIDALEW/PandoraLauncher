@@ -322,10 +322,12 @@ impl Render for QuickplayPage {
         let skin_animation = config.skin_animation;
         let custom_background = config.custom_background.clone().filter(|path| path.exists());
         let hide_usernames = config.hide_usernames;
+        let background_enabled = config.background_enabled;
 
         // Everything but the snow holds still while the launcher isn't the focused window
         let active = window.is_window_active();
-        let animate_background = config.background_animated && effect.moves() && active;
+        let animate_background =
+            background_enabled && config.background_animated && effect.moves() && active;
         let animate_skin = skin_animation && active;
 
         let background_time = self.background_clock.tick(animate_background);
@@ -342,27 +344,31 @@ impl Render for QuickplayPage {
         }
 
         let palette = EffectPalette::from_theme(cx.theme());
-        let background = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .when_some(custom_background.clone(), |this, path| {
-                this.child(img(path).absolute().size_full().object_fit(ObjectFit::Cover))
-                    // Darkened so the nameplate and button stay readable on any picture
-                    .child(div().absolute().size_full().bg(gpui::black().opacity(0.3)))
-            })
-            .child(
-                background_effect::effect_canvas(
-                    effect,
-                    background_time,
-                    quality,
-                    palette,
-                    custom_background.is_none(),
-                )
+        let background = if background_enabled {
+            div()
                 .absolute()
-                .size_full(),
-            );
+                .top_0()
+                .left_0()
+                .size_full()
+                .when_some(custom_background.clone(), |this, path| {
+                    this.child(img(path).absolute().size_full().object_fit(ObjectFit::Cover))
+                        // Darkened so the nameplate and button stay readable on any picture
+                        .child(div().absolute().size_full().bg(gpui::black().opacity(0.3)))
+                })
+                .child(
+                    background_effect::effect_canvas(
+                        effect,
+                        background_time,
+                        quality,
+                        palette,
+                        custom_background.is_none(),
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+        } else {
+            div().absolute().top_0().left_0().size_full()
+        };
 
         // The name floats over the head as part of the model, so it turns as the skin is dragged
         let nameplate = self
