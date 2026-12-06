@@ -2647,7 +2647,6 @@ impl BackendState {
                 if let Some(launch_keepalive) = &instance.launch_keepalive && !launch_keepalive.is_alive() {
                     instance.launch_keepalive = None;
                 }
-                self.restore_mods_folder_if_stopped(instance);
                 self.send.send(instance.create_modify_message());
             }
         }

@@ -165,11 +165,6 @@ impl BackendState {
             self.send.send(instance.create_modify_message());
         }
 
-        // Expands any modpacks in mods/ into their individual mods, exactly as a client launch
-        // does. File syncing is deliberately skipped: it carries options and client state that a
-        // server has no use for.
-        self.prelaunch_setup_mods(id, &modal_action).await;
-
         let launch_tracker = modal_action.push_tracker("Starting server".into());
 
         let jar_path = (!provisioned.jar.is_empty()).then(|| server_dir.join(&*provisioned.jar));
@@ -180,7 +175,6 @@ impl BackendState {
             Ok(java) => java,
             Err(err) => {
                 launch_tracker.set_finished(ProgressTrackerFinishType::from_err(true));
-                self.undo_server_prelaunch(id);
                 modal_action.set_finished_with_error(err.into());
                 return;
             },
@@ -232,7 +226,6 @@ impl BackendState {
             Err(err) => {
                 log::error!("Unable to start server {name}: {err}");
                 launch_tracker.set_finished(ProgressTrackerFinishType::from_err(true));
-                self.undo_server_prelaunch(id);
                 modal_action.set_finished_with_error(format!("Unable to start the server: {err}").into());
                 return;
             },
@@ -338,14 +331,6 @@ impl BackendState {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         self.load_instance_from_path(instance_dir, true, false)
-    }
-
-    /// Puts the real mods folder back after a start that failed before any process existed, since
-    /// nothing else would notice it was ever swapped out.
-    fn undo_server_prelaunch(&self, id: InstanceID) {
-        if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-            self.restore_mods_folder_if_stopped(instance);
-        }
     }
 
     fn on_server_exited(

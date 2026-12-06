@@ -560,8 +560,6 @@ impl BackendState {
                 instance
             });
 
-            self.restore_mods_folder_if_stopped(instance);
-
             if show_success && instance.should_send_notifications() {
                 let kind = if instance.configuration.get_ref().server.is_some() {
                     "Server"
@@ -720,7 +718,6 @@ impl BackendState {
                 });
             }
 
-            self.restore_mods_folder_if_stopped(instance);
             if (instance.rename_folder_when_stopped || instance.delete_when_stopped) && instance.is_stopped() {
                 deferred_changes.push(instance.id);
             }
@@ -951,7 +948,6 @@ impl BackendState {
 
     pub async fn prelaunch(self: &Arc<Self>, id: InstanceID, modal_action: &ModalAction) {
         self.apply_syncing_to_instance(id);
-        self.prelaunch_setup_mods(id, modal_action).await
     }
 
     pub fn apply_syncing_to_instance(&self, id: InstanceID) {
@@ -972,165 +968,6 @@ impl BackendState {
                 path,
                 &mut instances,
             );
-        }
-    }
-
-    pub fn restore_mods_folder_if_stopped(&self, instance: &mut Instance) {
-        if !instance.is_stopped() {
-            return;
-        }
-
-        let original_mods_dir = instance.root_path.join("original_mods");
-        if !original_mods_dir.exists() {
-            instance.frozen_mods_folder = false;
-            return;
-        }
-
-        let mod_dir = instance.content_state[ContentFolder::Mods].path.clone();
-
-        // Copy sinytra connector cache
-        if !instance.configuration.get().sandbox {
-            let connector = mod_dir.join(".connector");
-            if connector.exists() {
-                let original_connector = original_mods_dir.join(".connector");
-                _ = std::fs::create_dir_all(&original_connector);
-                _ = crate::fs::copy_content_recursive(&connector, &original_connector, false, &|_, _| {});
-            }
-        }
-
-        _ = std::fs::remove_dir_all(&mod_dir);
-        if let Err(err) = std::fs::rename(&original_mods_dir, &mod_dir) {
-            self.send.send_error(format!("Unable to restore mods directory: {}", err));
-            log::error!("Unable to restore mods directory: {err:?}");
-        }
-
-        instance.frozen_mods_folder = false;
-    }
-
-    pub async fn prelaunch_setup_mods(self: &Arc<Self>, id: InstanceID, modal_action: &ModalAction) {
-        let (loader, minecraft_version, root_dir, dot_minecraft_dir, mods_dir) =
-            if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                if !instance.processes.is_empty() {
-                    return;
-                }
-
-                let configuration = instance.configuration.get();
-                (
-                    configuration.loader,
-                    configuration.minecraft_version,
-                    instance.root_path.clone(),
-                    instance.dot_minecraft_path.clone(),
-                    instance.content_state[ContentFolder::Mods].path.clone(),
-                )
-            } else {
-                return;
-            };
-
-        if !mods_dir.is_dir() {
-            return;
-        }
-
-        let Some(mods) = Instance::load_content(self.clone(), id, ContentFolder::Mods).await else {
-            return;
-        };
-
-        let mut known_files: FxHashSet<Arc<Path>> = FxHashSet::with_capacity_and_hasher(mods.len() * 2, FxBuildHasher);
-        for content in mods.iter() {
-            known_files.insert(content.path.clone());
-            if let Some(aux) = crate::fs::pandora_aux_path_for_content(&content) {
-                known_files.insert(aux.into());
-            }
-        }
-
-        let mut other_files = Vec::new();
-        if let Ok(read_dir) = std::fs::read_dir(&mods_dir) {
-            for entry in read_dir {
-                let Ok(entry) = entry else {
-                    continue;
-                };
-                let path = entry.path();
-
-                // Remove .pandora.filename mods (todo: get rid of this)
-                if let Some(file_name) = path.file_name() {
-                    let file_name = file_name.as_encoded_bytes();
-                    if file_name.starts_with(b".pandora.") {
-                        log::trace!("Removing temporary mod file {:?}", &file_name);
-                        _ = std::fs::remove_file(entry.path());
-                        continue;
-                    }
-                }
-
-                if !known_files.contains(&*path) {
-                    if let Ok(relative) = path.strip_prefix(&mods_dir) {
-                        other_files.push(relative.to_path_buf());
-                    }
-                }
-            }
-        }
-
-        let mod_copies = self
-            .apply_modpack_and_collect_mods(
-                loader,
-                minecraft_version,
-                &mods,
-                &dot_minecraft_dir,
-                &mods_dir,
-                modal_action,
-            )
-            .await;
-
-        if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-            instance.frozen_mods_folder = true;
-        }
-
-        let original_mods_dir = root_dir.join("original_mods");
-        if let Err(err) = std::fs::rename(&mods_dir, &original_mods_dir) {
-            log::error!("Unable to move mods dir ({:?}) to {:?}:\n{:?}", &mods_dir, &original_mods_dir, err);
-            return;
-        }
-
-        _ = std::fs::create_dir_all(&mods_dir);
-
-        let copy_tracker = modal_action.push_tracker("Copying immutable mods directory".into());
-        self.apply_copies_to_mods_dir(mod_copies, &mods_dir, &copy_tracker);
-        copy_tracker.set_finished(ProgressTrackerFinishType::Normal);
-
-        // Copy any additional files which aren't mods
-        if !other_files.is_empty() {
-            let tracker = modal_action.push_tracker("Copying extra files into mods directory".into());
-            tracker.set_total(other_files.len());
-
-            for other_file in other_files {
-                let from = original_mods_dir.join(&other_file);
-                let to = mods_dir.join(&other_file);
-
-                if from.is_dir() {
-                    let name = other_file.file_name().map(|s| s.to_string_lossy()).unwrap_or_default();
-                    let inner = modal_action.push_tracker(format!("Copying '{}' folder", name).into());
-
-                    _ = std::fs::create_dir_all(&to);
-                    let res = crate::fs::copy_content_recursive(&from, &to, false, &|count, total| {
-                        inner.set_count(count as usize);
-                        inner.set_total(total as usize);
-                    });
-
-                    if let Err(err) = res {
-                        log::error!("Unable to copy folder {:?} to {:?}: {}", from, to, err);
-                        inner.set_finished(ProgressTrackerFinishType::Error);
-                    } else {
-                        inner.set_finished(ProgressTrackerFinishType::Normal);
-                    }
-                } else {
-                    let res = crate::fs::fastcopy(&from, &to, true, false);
-                    if let Err(err) = res {
-                        log::error!("Unable to copy file {:?} to {:?}: {}", from, to, err);
-                    }
-                }
-
-                tracker.add_count(1);
-            }
-
-            tracker.set_finished(ProgressTrackerFinishType::Normal);
         }
     }
 
@@ -1898,7 +1735,6 @@ impl BackendState {
 
         instance.update_session();
         self.send.send(instance.create_modify_message());
-        self.restore_mods_folder_if_stopped(instance);
     }
 
     pub async fn get_login_info(

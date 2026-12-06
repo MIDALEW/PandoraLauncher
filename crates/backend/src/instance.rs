@@ -70,12 +70,6 @@ pub struct Instance {
 
     content_generation: usize,
 
-    pub frozen_mods_folder: bool,
-    /// Snapshot of the mods folder, taken when the folder was frozen (game running)
-    pub frozen_mods_snapshot: Option<FrozenModsSnapshot>,
-    /// Files which were added to the mods folder by the launcher itself (modpack children) and
-    /// which should be removed again once the game stops
-    pub temporary_mod_files: Vec<TemporaryModFile>,
     pub content_state: enum_map::EnumMap<ContentFolder, ContentFolderState>,
 
     /// Set when the instance was renamed while running. `name` already has the new name, and the
@@ -83,23 +77,6 @@ pub struct Instance {
     pub rename_folder_when_stopped: bool,
     /// Set when the instance was deleted while running. It's stopped, then deleted once it has.
     pub delete_when_stopped: bool,
-}
-
-/// A snapshot of the contents of the mods folder, taken when the folder was frozen
-#[derive(Debug, Clone, Default)]
-pub struct FrozenModsSnapshot {
-    /// All files which were in the mods folder, relative to the mods folder
-    pub source_files: FxHashSet<PathBuf>,
-    /// Files which were copied into the frozen (live) mods folder
-    pub copied_files: FxHashSet<PathBuf>,
-}
-
-/// A file which was added to the mods folder by the launcher
-#[derive(Debug, Clone)]
-pub struct TemporaryModFile {
-    pub path: PathBuf,
-    pub size: u64,
-    pub modified: Option<SystemTime>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -620,16 +597,7 @@ impl Instance {
                     },
                 );
 
-                if this.frozen_mods_folder
-                    && content_folder == ContentFolder::Mods
-                    && let Some(last) = &state.summaries
-                {
-                    return Some(last.clone());
-                }
-
                 let (all_dirty, dirty_paths) = state.dirty_paths.take();
-                let skip_paths: FxHashSet<PathBuf> =
-                    this.temporary_mod_files.iter().map(|file| file.path.clone()).collect();
                 let future = if let Some(last) = &state.summaries
                     && !all_dirty
                 {
@@ -639,6 +607,7 @@ impl Instance {
                         let config = this.configuration.get();
                         let for_loader = config.loader;
                         let for_version = config.minecraft_version;
+                        let skip_paths: FxHashSet<PathBuf> = FxHashSet::default();
                         let skip_paths = skip_paths.clone();
                         tokio::task::spawn_blocking(move || {
                             Self::load_content_dirty(
@@ -659,6 +628,7 @@ impl Instance {
                     let config = this.configuration.get();
                     let for_loader = config.loader;
                     let for_version = config.minecraft_version;
+                    let skip_paths: FxHashSet<PathBuf> = FxHashSet::default();
                     let skip_paths = skip_paths.clone();
                     tokio::task::spawn_blocking(move || {
                         Self::load_content_all(&path, mod_metadata_manager, for_loader, for_version, skip_paths)
@@ -915,9 +885,6 @@ impl Instance {
 
             content_generation: 0,
 
-            frozen_mods_folder: false,
-            frozen_mods_snapshot: None,
-            temporary_mod_files: Vec::new(),
             content_state,
 
             rename_folder_when_stopped: false,
