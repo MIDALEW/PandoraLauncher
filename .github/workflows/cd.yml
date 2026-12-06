@@ -79,7 +79,7 @@ jobs:
     environment: production
     steps:
       - name: Install base tooling
-        run: pacman -Syu --noconfirm --needed base-devel git curl rustup
+        run: pacman -Syu --noconfirm --needed base-devel git curl rustup fuse2
 
       - name: Checkout
         uses: actions/checkout@v4
