@@ -53,7 +53,7 @@ jobs:
     steps:
       - name: Generate Darwin manifest
         run: |
-          cat > update_darwin.json << 'EOF'
+          cat > update_macos.json << 'EOF'
           {
             "version": "${{ github.event.inputs.version }}",
             "universal": {
@@ -121,7 +121,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.version }}
-          files: update_darwin.json
+          files: update_macos.json
 
       - name: Upload Linux manifest
         uses: softprops/action-gh-release@v2

@@ -89,6 +89,21 @@ pub struct InstanceConfiguration {
     pub show_shader_tab: bool,
     #[serde(default, deserialize_with = "crate::try_deserialize")]
     pub sandbox: bool, // Default sandbox to false when loading old configuration json
+    #[serde(
+        default,
+        deserialize_with = "crate::try_deserialize",
+        skip_serializing_if = "is_default_sandbox_settings"
+    )]
+    pub sandbox_settings: Option<InstanceSandboxSettings>,
+    /// Whether this instance should use its own sandbox settings instead of the global
+    /// defaults from Settings -> Sandboxing. `None` keeps the historic behaviour: instances
+    /// with explicit sandbox settings override the defaults, others use the defaults.
+    #[serde(
+        default,
+        deserialize_with = "crate::try_deserialize",
+        skip_serializing_if = "crate::skip_if_none"
+    )]
+    pub sandbox_override_defaults: Option<bool>,
     /// Use the game files already downloaded as they are, rather than hashing every one of them
     /// on each launch. Anything missing or the wrong size is still downloaded and checked.
     #[serde(
@@ -110,6 +125,13 @@ pub struct InstanceConfiguration {
         deserialize_with = "crate::try_deserialize"
     )]
     pub server: Option<ServerConfiguration>,
+    /// Present on instances that sync their files from an AutoModpack server before launching.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::skip_if_none",
+        deserialize_with = "crate::try_deserialize"
+    )]
+    pub automodpack: Option<InstanceAutomodpackConfig>,
     /// The built-in preset this instance was made from, on the instances Pandora sets up itself.
     #[serde(
         default,
@@ -147,9 +169,12 @@ impl InstanceConfiguration {
             created_shortcuts: Vec::new(),
             show_shader_tab: false,
             sandbox: false, // todo: for now, off by default. In the future, turn this on by default
+            sandbox_settings: None,
+            sandbox_override_defaults: None,
             skip_integrity_checks: false,
             group: None,
             server: None,
+            automodpack: None,
             preset: None,
             preset_pending: false,
         }
@@ -281,6 +306,31 @@ impl UpdateChannel {
             ]],
         }
     }
+}
+
+/// The AutoModpack server an instance syncs from before every launch.
+///
+/// The fingerprint is the lowercase hex SHA-256 of the server's TLS certificate. It is public
+/// information (anyone with the address can fetch the pack), so it is stored in plain text next
+/// to the address rather than in the secret store.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct InstanceAutomodpackConfig {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::try_deserialize"
+    )]
+    pub server_address: Option<Arc<str>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::try_deserialize"
+    )]
+    pub server_fingerprint: Option<Arc<str>>,
+    #[serde(default, deserialize_with = "crate::try_deserialize")]
+    pub trusted: bool,
+    #[serde(default, deserialize_with = "crate::try_deserialize")]
+    pub last_sync_generation: u64,
 }
 
 #[derive(Serialize, Deserialize, Debug, Copy, Clone)]
@@ -432,6 +482,82 @@ fn is_default_system_libraries_configuration(config: &Option<InstanceSystemLibra
     } else {
         true
     }
+}
+
+/// Detailed sandbox configuration for an instance, additive to the `sandbox: bool` master toggle.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct InstanceSandboxSettings {
+    /// Whether the sandboxed instance may create outbound network connections.
+    #[serde(default, deserialize_with = "crate::try_deserialize")]
+    pub allow_network: bool,
+    /// Whether to apply the built-in default path rules (hard-blocking credentials, browsers, SSH keys, etc.).
+    #[serde(default = "crate::default_true", deserialize_with = "crate::try_deserialize")]
+    pub default_rules: bool,
+    /// When enabled, the instance is restricted to its own Minecraft folder plus the explicitly
+    /// `allowed_paths` — everything else (system libs, home dir, browsers, credentials) is denied.
+    /// This is the "exclude everything that is not needed for default minecraft" mode.
+    #[serde(default, deserialize_with = "crate::try_deserialize")]
+    pub default_deny: bool,
+    /// Keep granting the paths Minecraft itself needs to launch (game files, libraries, assets,
+    /// the Java runtime and its system files) plus the paths used by launch wrappers such as
+    /// `gamemoderun` and MangoHud. Enabled by default so default-deny mode still launches the
+    /// game; disabling it restricts the instance to its own folder and explicit allows only.
+    #[serde(default = "crate::default_true", deserialize_with = "crate::try_deserialize")]
+    pub allow_minecraft_paths: bool,
+    /// Extra paths outside the default allowance that the instance may access, each with a
+    /// permission level. Added via the file picker in settings.
+    #[serde(
+        default,
+        deserialize_with = "crate::try_deserialize",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub allowed_paths: Vec<SandboxPathRule>,
+}
+
+impl Default for InstanceSandboxSettings {
+    fn default() -> Self {
+        Self {
+            allow_network: true,
+            default_rules: true,
+            default_deny: false,
+            allow_minecraft_paths: true,
+            allowed_paths: Vec::new(),
+        }
+    }
+}
+
+/// A single explicitly-allowed path outside the default sandbox allowance, with a permission.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SandboxPathRule {
+    pub path: Arc<str>,
+    pub permission: SandboxPermission,
+}
+
+/// Permission level granted to an explicitly-allowed sandbox path.
+///
+/// Read, write and execute can be combined freely, so the enum carries every combination.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SandboxPermission {
+    #[default]
+    Read,
+    Write,
+    ReadWrite,
+    Exec,
+    ReadExec,
+    WriteExec,
+    ReadWriteExec,
+}
+
+pub fn is_default_sandbox_settings_value(config: &InstanceSandboxSettings) -> bool {
+    config.allow_network
+        && config.default_rules
+        && !config.default_deny
+        && config.allow_minecraft_paths
+        && config.allowed_paths.is_empty()
+}
+
+fn is_default_sandbox_settings(config: &Option<InstanceSandboxSettings>) -> bool {
+    config.as_ref().is_none_or(is_default_sandbox_settings_value)
 }
 
 impl LwjglLibraryPath {

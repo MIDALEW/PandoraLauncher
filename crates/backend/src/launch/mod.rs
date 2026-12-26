@@ -19,18 +19,20 @@ use bridge::{
 };
 #[cfg(windows)]
 use command::PandoraArg;
-use command::{PandoraChild, PandoraCommand, PandoraSandbox};
+use command::{PandoraChild, PandoraCommand};
 use futures::{FutureExt, TryFutureExt};
 use rand::seq::SliceRandom;
 use rc_zip_sync::{ArchiveHandle, ReadZip, rc_zip::EntryKind};
 use regex::Regex;
 use rustc_hash::FxHashMap;
+use sandbox::{PandoraSandbox, PathPermission, SandboxPathGrant};
 use schema::{
     assets_index::AssetsIndex,
     fabric_launch::FabricLaunch,
     forge::{ForgeInstallProfile, ForgeInstallProfileLegacy, ForgeSide},
     instance::{
-        AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceConfiguration, InstanceWrapperCommandConfiguration,
+        AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceConfiguration, InstanceSandboxSettings,
+        InstanceWrapperCommandConfiguration, SandboxPathRule, SandboxPermission,
     },
     java_runtime_component::{JavaRuntimeComponentFile, JavaRuntimeComponentManifest},
     loader::Loader,
@@ -135,6 +137,7 @@ impl Launcher {
         read_game_output: bool,
         launch_tracker: &ProgressTracker,
         modal_action: &ModalAction,
+        sandbox_all_instances: bool,
     ) -> Result<PandoraChild, LaunchError> {
         log::info!("Launching {:?}", dot_minecraft_path);
 
@@ -279,6 +282,7 @@ impl Launcher {
             log_configs_dir: self.directories.log_configs_dir.clone(),
             sandbox_dir: self.directories.sandbox_dir.clone(),
             configuration: instance_info,
+            sandbox_all_instances,
             assets_root: self.directories.assets_root_dir.clone(),
             assets_index_name,
             classpath,
@@ -2547,6 +2551,7 @@ pub struct LaunchContext {
     pub log_configs_dir: Arc<Path>,
     pub sandbox_dir: Arc<Path>,
     pub configuration: InstanceConfiguration,
+    pub sandbox_all_instances: bool,
     pub assets_root: Arc<Path>,
     pub assets_index_name: String,
     pub classpath: Vec<PathBuf>,
@@ -2741,45 +2746,87 @@ impl LaunchContext {
             }
         }
 
-        let mut child = if self.configuration.sandbox {
-            #[cfg(target_os = "linux")]
-            if !command::is_command_available("bwrap") {
-                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing 'bwrap' command for sandbox"));
-            } else if !command::is_command_available("xdg-dbus-proxy") {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "missing 'xdg-dbus-proxy' command for sandbox",
-                ));
-            }
+        let mut child = if self.configuration.sandbox || self.sandbox_all_instances {
+            let sandbox_settings = self.configuration.sandbox_settings.as_ref();
+            let default_deny = sandbox_settings.map(|s| s.default_deny).unwrap_or(false);
+            let allow_minecraft_paths = sandbox_settings.map(|s| s.allow_minecraft_paths).unwrap_or(true);
 
-            let mut allow_read = vec![
-                self.libraries_dir.clone(),
-                self.log_configs_dir.clone(),
-                self.launch_wrapper_path.clone(),
-            ];
-
-            allow_read.push(java_path_parent_parent.into());
-
-            // Some java installations will contain symlinks to external folders (e.g. arch symlinks conf, legal and man)
-            for folder in ["bin", "conf", "demo", "include", "jmods", "legal", "lib", "man"] {
-                if let Ok(real_dir) = java_path_parent_parent.join(folder).canonicalize()
-                    && !real_dir.starts_with(java_path_parent_parent)
-                {
-                    allow_read.push(real_dir.into());
-                }
-            }
-
-            command
-                .spawn_sandboxed(PandoraSandbox {
-                    allow_read,
-                    allow_write: vec![
+            // In strict default-deny mode only the instance's own Minecraft folder (and writable
+            // subdirs) are exposed; the user must explicitly allow anything else via
+            // `allowed_paths`. By default the paths Minecraft needs to launch (libraries, assets,
+            // the Java runtime and the system files used by launch wrappers) are still granted.
+            let strict_default_deny = default_deny && !allow_minecraft_paths;
+            let (mut allow_read, mut allow_write) = if strict_default_deny {
+                (
+                    vec![self.game_dir.clone()],
+                    vec![
                         self.game_dir.clone(),
                         self.natives_dir.clone().into(),
                         self.synced_dir.clone(),
                         self.assets_root.clone(),
                     ],
+                )
+            } else {
+                let mut allow_read = vec![
+                    self.libraries_dir.clone(),
+                    self.log_configs_dir.clone(),
+                    self.launch_wrapper_path.clone(),
+                ];
+
+                allow_read.push(java_path_parent_parent.into());
+
+                // Some java installations will contain symlinks to external folders (e.g. arch symlinks conf, legal and man)
+                for folder in ["bin", "conf", "demo", "include", "jmods", "legal", "lib", "man"] {
+                    if let Ok(real_dir) = java_path_parent_parent.join(folder).canonicalize()
+                        && !real_dir.starts_with(java_path_parent_parent)
+                    {
+                        allow_read.push(real_dir.into());
+                    }
+                }
+
+                (
+                    allow_read,
+                    vec![
+                        self.game_dir.clone(),
+                        self.natives_dir.clone().into(),
+                        self.synced_dir.clone(),
+                        self.assets_root.clone(),
+                    ],
+                )
+            };
+
+            let allowed_paths: Vec<sandbox::SandboxPathGrant> = sandbox_settings
+                .map(|s| {
+                    s.allowed_paths
+                        .iter()
+                        .map(|rule| sandbox::SandboxPathGrant {
+                            path: Arc::from(Path::new(&*rule.path).to_path_buf()),
+                            permission: match rule.permission {
+                                SandboxPermission::Read => PathPermission::Read,
+                                SandboxPermission::Write => PathPermission::Write,
+                                SandboxPermission::ReadWrite => PathPermission::ReadWrite,
+                                SandboxPermission::Exec => PathPermission::Exec,
+                                SandboxPermission::ReadExec => PathPermission::ReadExec,
+                                SandboxPermission::WriteExec => PathPermission::WriteExec,
+                                SandboxPermission::ReadWriteExec => PathPermission::ReadWriteExec,
+                            },
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            sandbox::spawn_sandboxed(
+                command,
+                PandoraSandbox {
+                    allow_read,
+                    allow_write,
+                    path_rules: Vec::new(),
+                    default_path_rules: sandbox_settings.map(|s| s.default_rules).unwrap_or(true),
+                    default_deny,
+                    include_system_paths: !default_deny || allow_minecraft_paths,
+                    allowed_paths,
                     is_jvm: true,
-                    grant_network_access: true,
+                    grant_network_access: sandbox_settings.map(|s| s.allow_network).unwrap_or(true),
                     #[cfg(target_os = "linux")]
                     sandbox_dir: self.sandbox_dir.clone(),
                     #[cfg(windows)]
@@ -2790,8 +2837,9 @@ impl LaunchContext {
                     self_elevate_for_acl_arg: Some(PandoraArg::from(OsStr::new("--internal-set-traverse-acls"))),
                     #[cfg(windows)]
                     grant_winsta_writeattributes: true,
-                })
-                .await?
+                },
+            )
+            .await?
         } else {
             command.spawn().await?
         };

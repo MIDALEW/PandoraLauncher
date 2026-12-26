@@ -74,31 +74,32 @@ impl ServerListPinger {
         protocol_version.as_i64().map(|v| v as i32)
     }
 
+    /// The Minecraft protocol number for a version, read from its client jar when it is around.
+    pub fn protocol_version(&self, backend: &Arc<BackendState>, version: Ustr) -> i32 {
+        let mut protocol_versions = self.protocol_versions.upgradable_read();
+        if let Some(protocol_version) = protocol_versions.get(&version).copied() {
+            return protocol_version;
+        }
+
+        let minecraft_jar_pathname = format!("net/minecraft/{0}/minecraft-client-{0}.jar", version);
+        let minecraft_jar_path = backend.directories.libraries_dir.join(minecraft_jar_pathname);
+        let Ok(minecraft_jar) = std::fs::File::open(minecraft_jar_path) else {
+            return FALLBACK_PROTOCOL_VERSION;
+        };
+        let protocol_version = Self::load_minecraft_data_version(minecraft_jar).unwrap_or(FALLBACK_PROTOCOL_VERSION);
+        protocol_versions.with_upgraded(|upgraded| {
+            upgraded.insert(version, protocol_version);
+        });
+        protocol_version
+    }
+
     pub fn load_status(
         backend: &Arc<BackendState>,
         server: Arc<str>,
         version: Ustr,
         instance: InstanceID,
     ) -> PingResult {
-        let protocol_version = {
-            let mut protocol_versions = backend.server_list_pinger.protocol_versions.upgradable_read();
-            let mut protocol_version = protocol_versions.get(&version).copied();
-
-            if protocol_version.is_none() {
-                let minecraft_jar_pathname = format!("net/minecraft/{0}/minecraft-client-{0}.jar", version);
-                let minecraft_jar_path = backend.directories.libraries_dir.join(minecraft_jar_pathname);
-                if let Ok(minecraft_jar) = std::fs::File::open(minecraft_jar_path) {
-                    let protocol_version_number =
-                        Self::load_minecraft_data_version(minecraft_jar).unwrap_or(FALLBACK_PROTOCOL_VERSION);
-                    protocol_versions.with_upgraded(|upgraded| {
-                        upgraded.insert(version, protocol_version_number);
-                    });
-                    protocol_version = Some(protocol_version_number);
-                }
-            }
-
-            protocol_version.unwrap_or(FALLBACK_PROTOCOL_VERSION)
-        };
+        let protocol_version = backend.server_list_pinger.protocol_version(backend, version);
 
         let key = (server.clone(), protocol_version);
         {

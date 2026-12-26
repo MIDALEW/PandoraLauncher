@@ -11,7 +11,8 @@ use schema::{
     instance::{
         InstanceConfiguration, InstanceJavaRuntimeConfiguration, InstanceJvmBinaryConfiguration,
         InstanceJvmFlagsConfiguration, InstanceLinuxWrapperConfiguration, InstanceMemoryConfiguration,
-        InstanceSystemLibrariesConfiguration, InstanceWrapperCommandConfiguration, UpdateChannel,
+        InstanceSandboxSettings, InstanceSystemLibrariesConfiguration, InstanceWrapperCommandConfiguration,
+        UpdateChannel,
     },
     loader::Loader,
     minecraft_profile::{MinecraftProfileCape, SkinVariant},
@@ -63,6 +64,26 @@ pub struct ExportCurseforgeOptions {
     pub recommended_ram: Option<u32>,
 }
 
+/// What a probe of an AutoModpack server found.
+#[derive(Clone, Debug)]
+pub enum AutomodpackProbeResult {
+    /// The server was reached and its pack metadata read.
+    Ready {
+        modpack_name: Option<Arc<str>>,
+        minecraft_version: Arc<str>,
+        loader: Loader,
+        loader_version: Option<Arc<str>>,
+    },
+    /// The server's certificate is not trusted yet. The user has to accept the fingerprint,
+    /// after which the probe can be retried with it pinned.
+    NeedsTrust {
+        fingerprint: Arc<str>,
+    },
+    Error {
+        message: Arc<str>,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub struct ExportOptions {
     pub include_saves: bool,
@@ -90,6 +111,35 @@ pub enum MessageToBackend {
         loader: Loader,
         icon: Option<EmbeddedOrRaw>,
         group: Option<Arc<str>>,
+    },
+    /// Creates an instance that syncs from an AutoModpack server before every launch.
+    CreateAutomodpackInstance {
+        name: Ustr,
+        version: Ustr,
+        loader: Loader,
+        loader_version: Option<Ustr>,
+        server_address: Arc<str>,
+        modal_action: ModalAction,
+    },
+    /// Reads an AutoModpack server's pack metadata, so the create-instance dialog can fill in
+    /// the Minecraft version and mod loader itself.
+    ProbeAutomodpackServer {
+        server_address: Arc<str>,
+        result: tokio::sync::oneshot::Sender<AutomodpackProbeResult>,
+    },
+    /// Syncs an AutoModpack instance now, outside of a launch.
+    AutomodpackSyncInstance {
+        id: InstanceID,
+        modal_action: ModalAction,
+    },
+    /// Trusts a server certificate fingerprint, letting a blocked sync or launch continue.
+    AutomodpackTrustFingerprint {
+        id: InstanceID,
+        fingerprint: Arc<str>,
+    },
+    /// Rejects a server certificate fingerprint, cancelling the sync or launch waiting on it.
+    AutomodpackRejectFingerprint {
+        id: InstanceID,
     },
     DeleteInstance {
         id: InstanceID,
@@ -140,6 +190,20 @@ pub enum MessageToBackend {
     SetInstanceSandboxing {
         id: InstanceID,
         sandbox: bool,
+    },
+    SetInstanceSandboxSettings {
+        id: InstanceID,
+        settings: InstanceSandboxSettings,
+    },
+    SetInstanceSandboxOverrideDefaults {
+        id: InstanceID,
+        override_defaults: bool,
+    },
+    SetGlobalSandboxing {
+        sandbox_all_instances: bool,
+    },
+    SetGlobalSandboxDefaults {
+        defaults: InstanceSandboxSettings,
     },
     SetInstanceSkipIntegrityChecks {
         id: InstanceID,
@@ -684,6 +748,14 @@ pub enum MessageToFrontend {
     OpenOrFocusMainWindow,
     ManualCurseforgeDownloadsRequired {
         request: ManualCurseforgeDownloadRequest,
+    },
+    /// A sync stopped at the server's certificate because its fingerprint isn't trusted yet (or
+    /// changed). The frontend shows the fingerprint for the user to accept or reject.
+    AutomodpackFingerprintRequired {
+        id: InstanceID,
+        server_address: Arc<str>,
+        fingerprint: Arc<str>,
+        previous_fingerprint: Option<Arc<str>>,
     },
     OpenUrl {
         url: Arc<str>,

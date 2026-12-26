@@ -5,12 +5,11 @@ use std::{
 
 use once_cell::sync::OnceCell;
 
-use crate::{PandoraChild, PandoraCommand, PandoraSandbox};
+use crate::{PandoraChild, PandoraCommand};
 
 pub enum SpawnType {
     Normal,
     Elevated,
-    Sandboxed(PandoraSandbox),
 }
 
 struct SpawnInfo {
@@ -32,13 +31,6 @@ pub struct SpawnContext {
     pub null_device: Option<std::os::windows::io::OwnedHandle>,
     #[cfg(unix)]
     pub dev_null_fd: Option<libc::c_int>,
-    #[cfg(target_os = "linux")]
-    pub dbus_proxy: Option<crate::unix::linux::bwrap::DbusProxy>,
-}
-
-#[cfg(windows)]
-fn illegal_filename_char(b: u8) -> bool {
-    b < 0x1f || matches!(b, b'/' | b'?' | b'<' | b'>' | b'\\' | b':' | b'*' | b'|' | b'"')
 }
 
 pub fn spawn(
@@ -113,21 +105,6 @@ fn handle_spawn(
             return crate::windows::runas::spawn(command, context);
             #[cfg(target_os = "macos")]
             return crate::unix::macos::elevated::spawn(command);
-        },
-        SpawnType::Sandboxed(sandbox) => {
-            #[cfg(target_os = "linux")]
-            return crate::unix::linux::bwrap::spawn(command, sandbox, context);
-
-            #[cfg(windows)]
-            {
-                if sandbox.name.as_encoded_bytes().iter().any(|b| illegal_filename_char(*b)) {
-                    return Err(Error::new(ErrorKind::InvalidInput, "name contained illegal character"));
-                }
-                return crate::windows::appcontainer::spawn(command, sandbox, context);
-            }
-
-            #[cfg(target_os = "macos")]
-            return crate::unix::macos::sandbox::spawn(command, sandbox, context);
         },
     }
 }

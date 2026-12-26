@@ -1,10 +1,7 @@
 use std::rc::Rc;
 
 use gpui::*;
-use gpui_component::{
-    select::{Select, SelectEvent},
-    switch::Switch,
-};
+use gpui_component::select::{Select, SelectEvent};
 
 use crate::{
     component::named_dropdown::{DropdownName, NamedDropdownItem, SearchableNamedDropdown},

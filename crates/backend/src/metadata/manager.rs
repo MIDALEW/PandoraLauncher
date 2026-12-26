@@ -40,7 +40,10 @@ use ustr::Ustr;
 
 use crate::{
     HttpClientProvider,
-    metadata::items::{MetadataItem, ModrinthV3VersionUpdateMetadataItem, ModrinthVersionUpdateMetadataItem},
+    metadata::items::{
+        MetadataItem, ModrinthV3VersionUpdateMetadataItem, ModrinthVersionUpdateMetadataItem,
+        ModrinthVersionsUpdateMetadataItem,
+    },
 };
 
 pub struct MetaState<T> {
@@ -105,6 +108,10 @@ pub struct MetadataManagerStates {
     pub(super) modrinth_changelogs: HashMap<ModrinthChangelogRequest, MetaStateWrapper<ModrinthChangelogResult>>,
     pub(super) modrinth_version_v2_updates:
         HashMap<ModrinthVersionUpdateMetadataItem, MetaStateWrapper<ModrinthVersionFileUpdateResult>>,
+    pub(super) modrinth_versions_v2_updates: HashMap<
+        ModrinthVersionsUpdateMetadataItem,
+        MetaStateWrapper<HashMap<Arc<str>, ModrinthVersionFileUpdateResult>>,
+    >,
     pub(super) modrinth_version_v3_updates:
         HashMap<ModrinthV3VersionUpdateMetadataItem, MetaStateWrapper<ModrinthVersionFileUpdateResult>>,
     pub(super) modrinth_versions_from_hashes:
@@ -249,6 +256,16 @@ impl From<tokio::task::JoinError> for MetaLoadError {
     fn from(error: tokio::task::JoinError) -> Self {
         Self::TokioJoin(Arc::new(error))
     }
+}
+
+/// How long a 429 response asks us to wait, when it says so.
+fn retry_after(response: &reqwest::Response) -> Option<Duration> {
+    response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse().ok())
+        .map(Duration::from_secs)
 }
 
 #[derive(Default)]
@@ -473,6 +490,7 @@ impl MetadataManager {
         log::debug!("Loading metadata {:?}", item);
 
         let request = item.request(http_client);
+        let http_client = http_client.clone();
         let expected_hash = item.data_hash().and_then(|sha1| {
             let mut expected_hash = [0u8; 20];
             hex::decode_to_slice(sha1.as_str(), &mut expected_hash).ok()?;
@@ -528,9 +546,35 @@ impl MetadataManager {
             }
 
             let mut result: Result<Arc<I::T>, MetaLoadError> = async move {
-                let permit = semaphore.acquire().await;
-                let response = request.send().await?;
-                drop(permit);
+                let request = request.build()?;
+                let mut attempt = 0;
+
+                // Modrinth and CurseForge rate-limit bursts, and a whole instance's worth of
+                // content is looked up at once. Backing off and trying again is much better than
+                // failing the entire check because one request came back 429.
+                let response = loop {
+                    let Some(retry) = request.try_clone() else {
+                        // The body can't be replayed, so there's nothing to retry with
+                        let permit = semaphore.acquire().await;
+                        let response = http_client.execute(request).await;
+                        drop(permit);
+                        break response?;
+                    };
+
+                    let permit = semaphore.acquire().await;
+                    let response = http_client.execute(retry).await;
+                    drop(permit);
+
+                    match response {
+                        Ok(response) if response.status() == StatusCode::TOO_MANY_REQUESTS && attempt < 3 => {
+                            let delay = retry_after(&response).unwrap_or_else(|| Duration::from_secs(1 << attempt));
+                            log::warn!("Rate limited while fetching metadata, retrying in {delay:?}");
+                            tokio::time::sleep(delay).await;
+                            attempt += 1;
+                        },
+                        response => break response?,
+                    }
+                };
 
                 let status = response.status();
                 if status != StatusCode::OK {
@@ -593,6 +637,10 @@ impl MetadataManager {
                         std::any::type_name::<I::T>()
                     );
                     result = Ok(file_fallback);
+                } else if matches!(error, MetaLoadError::NonOK(404)) {
+                    // A 404 is an ordinary "nothing matched" answer for lookups like content
+                    // updates, not a failure worth an error line
+                    log::debug!("Metadata {:?} was not found", std::any::type_name::<I::T>());
                 } else {
                     log::error!("Error while fetching metadata {:?}: {error:?}", std::any::type_name::<I::T>());
                 }

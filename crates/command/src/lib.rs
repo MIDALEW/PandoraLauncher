@@ -16,6 +16,13 @@ mod spawner;
 pub use command::*;
 pub use exit_status::*;
 pub use process::*;
+pub use spawner::SpawnContext;
+
+#[cfg(unix)]
+pub use unix::unix_helpers::{RawStringVec, cvt, cvt_r};
+
+#[cfg(windows)]
+pub use windows::windows_spawn::spawn_with_attributes;
 
 pub fn is_command_available(command: &'static str) -> bool {
     path_cache::get_command_path_cached(OsStr::new(command)).is_some()
@@ -23,9 +30,4 @@ pub fn is_command_available(command: &'static str) -> bool {
 
 pub fn get_command_path(command: &'static str) -> Option<Arc<Path>> {
     path_cache::get_command_path(OsStr::new(command))
-}
-
-#[cfg(windows)]
-pub fn set_traverse_acls(args: Vec<std::ffi::OsString>) -> std::io::Result<()> {
-    crate::windows::appcontainer::set_traverse_acls(args)
 }

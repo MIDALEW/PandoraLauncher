@@ -52,4 +52,12 @@ pub fn apply_global_launch_defaults(instance: &mut InstanceConfiguration, global
         },
         _ => {},
     }
+
+    // Instances use the global sandbox defaults unless they explicitly opt into overriding
+    // them. Configurations written before the override flag existed keep their old behaviour:
+    // an instance that already had sandbox settings is treated as an override.
+    let overrides_defaults = instance.sandbox_override_defaults.unwrap_or(instance.sandbox_settings.is_some());
+    if !overrides_defaults || instance.sandbox_settings.is_none() {
+        instance.sandbox_settings = Some(global.sandbox_defaults.clone());
+    }
 }

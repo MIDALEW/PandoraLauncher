@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use bridge::{
     handle::BackendHandle,
-    message::{EmbeddedOrRaw, MessageToBackend},
+    message::{AutomodpackProbeResult, EmbeddedOrRaw, MessageToBackend},
+    modal_action::ModalAction,
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -36,6 +37,41 @@ use crate::{
     png_render_cache,
 };
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum CreateInstanceMode {
+    #[default]
+    New,
+    Import,
+    Automodpack,
+}
+
+impl CreateInstanceMode {
+    fn index(self) -> usize {
+        match self {
+            Self::New => 0,
+            Self::Import => 1,
+            Self::Automodpack => 2,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+enum AutomodpackProbeState {
+    #[default]
+    Idle,
+    Loading,
+    NeedsTrust {
+        fingerprint: Arc<str>,
+    },
+    Ready {
+        modpack_name: Option<Arc<str>>,
+        minecraft_version: Arc<str>,
+        loader: Loader,
+        loader_version: Option<Arc<str>>,
+    },
+    Error(SharedString),
+}
+
 struct CreateInstanceModalState {
     metadata: Entity<FrontendMetadata>,
     versions: Entity<FrontendMetadataState>,
@@ -53,9 +89,13 @@ struct CreateInstanceModalState {
     icon: Option<EmbeddedOrRaw>,
     group_input_state: Entity<InputState>,
     existing_groups: Vec<SharedString>,
-    /// Whether the dialog shows the importer instead of the form for a new instance.
-    importing: bool,
+    mode: CreateInstanceMode,
     import: Option<Entity<crate::pages::import::ImportPage>>,
+    automodpack_address_input: Entity<InputState>,
+    automodpack_probe: AutomodpackProbeState,
+    automodpack_pin: Option<Arc<str>>,
+    _automodpack_probe_task: Task<()>,
+    _automodpack_address_subscription: Subscription,
     _versions_updated_subscription: Subscription,
     _name_input_subscription: Subscription,
     _version_selected_subscription: Subscription,
@@ -120,16 +160,33 @@ impl CreateInstanceModalState {
             cx.subscribe_in(&name_input_state, window, move |this, input_state, _: &InputEvent, _, cx| {
                 let text = input_state.read(cx).value();
 
-                if !text.as_str().is_empty() {
-                    if !crate::is_valid_instance_name(text.as_str()) {
-                        this.name_invalid = true;
-                        return;
-                    }
+                if !text.as_str().is_empty() && !crate::is_valid_instance_name(text.as_str()) {
+                    this.name_invalid = true;
+                    cx.notify();
+                    return;
                 }
 
                 this.name_invalid = instance_names.contains(&text);
+                cx.notify();
             })
         };
+
+        let automodpack_address_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t::automodpack::create::address_placeholder()));
+        let _automodpack_address_subscription =
+            cx.subscribe_in(&automodpack_address_input, window, |this, _, event: &InputEvent, window, cx| {
+                match event {
+                    InputEvent::Change => {
+                        // A result (and a trusted fingerprint) belongs to the address it was
+                        // fetched for, so editing the address starts over.
+                        this.automodpack_pin = None;
+                        this.automodpack_probe = AutomodpackProbeState::Idle;
+                    },
+                    InputEvent::PressEnter { .. } => this.probe_automodpack(window, cx),
+                    _ => {},
+                }
+                cx.notify();
+            });
 
         let versions =
             FrontendMetadata::request(&metadata, bridge::meta::MetadataRequest::MinecraftVersionManifest, cx);
@@ -155,8 +212,13 @@ impl CreateInstanceModalState {
             icon: None,
             group_input_state,
             existing_groups,
-            importing: false,
+            mode: CreateInstanceMode::New,
             import: None,
+            automodpack_address_input,
+            automodpack_probe: AutomodpackProbeState::Idle,
+            automodpack_pin: None,
+            _automodpack_probe_task: Task::ready(()),
+            _automodpack_address_subscription,
             _versions_updated_subscription,
             _name_input_subscription,
             _version_selected_subscription,
@@ -272,18 +334,69 @@ impl CreateInstanceModalState {
         }
     }
 
-    /// New or Import, at the top of the dialog. Importing used to be a separate page in the sidebar,
-    /// which was the last place anyone looked for it.
+    fn probe_automodpack(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let mut address = self.automodpack_address_input.read(cx).value().trim().to_owned();
+        if address.is_empty() {
+            return;
+        }
+        if let Some(pin) = &self.automodpack_pin {
+            address.push_str("#amp1=");
+            address.push_str(pin);
+        }
+
+        self.automodpack_probe = AutomodpackProbeState::Loading;
+        cx.notify();
+
+        let (send, recv) = tokio::sync::oneshot::channel();
+        self.backend_handle.send(MessageToBackend::ProbeAutomodpackServer {
+            server_address: address.into(),
+            result: send,
+        });
+
+        self._automodpack_probe_task = cx.spawn(async move |this, cx| {
+            let result = recv.await.unwrap_or_else(|_| AutomodpackProbeResult::Error {
+                message: "the request was cancelled".into(),
+            });
+            _ = this.update(cx, |this, cx| {
+                this.automodpack_probe = match result {
+                    AutomodpackProbeResult::Ready {
+                        modpack_name,
+                        minecraft_version,
+                        loader,
+                        loader_version,
+                    } => AutomodpackProbeState::Ready {
+                        modpack_name,
+                        minecraft_version,
+                        loader,
+                        loader_version,
+                    },
+                    AutomodpackProbeResult::NeedsTrust { fingerprint } => {
+                        AutomodpackProbeState::NeedsTrust { fingerprint }
+                    },
+                    AutomodpackProbeResult::Error { message } => AutomodpackProbeState::Error(message.into()),
+                };
+                cx.notify();
+            });
+        });
+    }
+
+    /// New, Import or AutoModpack, at the top of the dialog. Importing used to be a separate page
+    /// in the sidebar, which was the last place anyone looked for it.
     fn render_mode_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         TabBar::new("create-instance-mode")
             .underline()
-            .selected_index(usize::from(self.importing))
+            .selected_index(self.mode.index())
             .on_click(cx.listener(|this, selected: &usize, _, cx| {
-                this.importing = *selected == 1;
+                this.mode = match selected {
+                    1 => CreateInstanceMode::Import,
+                    2 => CreateInstanceMode::Automodpack,
+                    _ => CreateInstanceMode::New,
+                };
                 cx.notify();
             }))
             .child(Tab::new().label(t::instance::create::new()))
             .child(Tab::new().label(t::import::label()))
+            .child(Tab::new().label(t::automodpack::create::tab()))
     }
 
     fn render_import(&mut self, modal: Dialog, cx: &mut Context<Self>) -> Dialog {
@@ -320,9 +433,197 @@ impl CreateInstanceModalState {
             )
     }
 
+    fn render_automodpack(&mut self, modal: Dialog, cx: &mut Context<Self>) -> Dialog {
+        let mut content = v_flex()
+            .gap_3()
+            .child(self.render_mode_tabs(cx))
+            .child(crate::labelled(
+                t::instance::name(),
+                Input::new(&self.name_input_state).when(self.name_invalid, |this| this.border_color(cx.theme().danger)),
+            ))
+            .child(crate::labelled(
+                t::automodpack::server_address(),
+                v_flex().gap_1().child(Input::new(&self.automodpack_address_input)).child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t::automodpack::create::address_hint()),
+                ),
+            ));
+
+        let probe = self.automodpack_probe.clone();
+        let mut can_create = false;
+
+        match probe {
+            AutomodpackProbeState::Idle => {
+                content = content.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t::automodpack::create::check_hint()),
+                );
+            },
+            AutomodpackProbeState::Loading => {
+                content = content.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t::automodpack::create::checking()),
+                );
+            },
+            AutomodpackProbeState::NeedsTrust { fingerprint } => {
+                content = content.child(
+                    v_flex()
+                        .gap_2()
+                        .child(div().text_sm().child(t::automodpack::fingerprint::first_connect()))
+                        .child(
+                            div()
+                                .p_2()
+                                .rounded_md()
+                                .bg(cx.theme().muted)
+                                .font_family("monospace")
+                                .text_sm()
+                                .child(fingerprint.to_string()),
+                        )
+                        .child(
+                            Button::new("trust-automodpack")
+                                .primary()
+                                .label(t::automodpack::fingerprint::trust())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let AutomodpackProbeState::NeedsTrust { fingerprint } =
+                                        this.automodpack_probe.clone()
+                                    {
+                                        this.automodpack_pin = Some(fingerprint);
+                                        this.probe_automodpack(window, cx);
+                                    }
+                                })),
+                        ),
+                );
+            },
+            AutomodpackProbeState::Ready {
+                modpack_name,
+                minecraft_version,
+                loader,
+                loader_version,
+            } => {
+                can_create = !self.name_invalid;
+
+                let muted = cx.theme().muted_foreground;
+                let mut info = v_flex()
+                    .gap_1()
+                    .child(info_row(
+                        t::automodpack::create::modpack(),
+                        modpack_name
+                            .as_ref()
+                            .map(|name| name.to_string())
+                            .unwrap_or_else(|| t::instance::unnamed().to_string()),
+                        muted,
+                    ))
+                    .child(info_row(t::instance::mc_version(), minecraft_version.to_string(), muted))
+                    .child(info_row(t::instance::modloader(), loader.pretty_name().to_string(), muted));
+                if let Some(loader_version) = loader_version {
+                    info = info.child(info_row(
+                        t::automodpack::create::loader_version(),
+                        loader_version.to_string(),
+                        muted,
+                    ));
+                }
+                content = content.child(info);
+            },
+            AutomodpackProbeState::Error(message) => {
+                content = content.child(
+                    Alert::new("error", message)
+                        .icon(PandoraIcon::CircleX)
+                        .title(t::automodpack::create::check_failed()),
+                );
+            },
+        }
+
+        let address_is_empty = self.automodpack_address_input.read(cx).value().trim().is_empty();
+        let check_disabled = address_is_empty || matches!(self.automodpack_probe, AutomodpackProbeState::Loading);
+
+        modal.overlay_closable(false).title(t::instance::create()).child(content).footer(
+            h_flex()
+                .gap_2()
+                .w_full()
+                .child(
+                    Button::new("cancel")
+                        .flex_1()
+                        .label(t::common::cancel())
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+                .child(
+                    Button::new("check-automodpack")
+                        .flex_1()
+                        .label(t::automodpack::create::check())
+                        .when(check_disabled, |button| button.opacity(0.5))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.automodpack_address_input.read(cx).value().trim().is_empty() {
+                                return;
+                            }
+                            this.probe_automodpack(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("ok")
+                        .flex_1()
+                        .label(t::common::ok())
+                        .when(!can_create, |button| button.opacity(0.5))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let AutomodpackProbeState::Ready {
+                                modpack_name,
+                                minecraft_version,
+                                loader,
+                                loader_version,
+                            } = this.automodpack_probe.clone()
+                            else {
+                                return;
+                            };
+
+                            let mut name = this.name_input_state.read(cx).value().clone();
+                            if name.is_empty() {
+                                let base = modpack_name
+                                    .map(SharedString::from)
+                                    .unwrap_or_else(|| SharedString::from(format!("AutoModpack {minecraft_version}")));
+                                name = unique_name(&this.instance_names, base);
+                            }
+
+                            let mut address = this.automodpack_address_input.read(cx).value().trim().to_owned();
+                            if let Some(pin) = &this.automodpack_pin {
+                                address.push_str("#amp1=");
+                                address.push_str(pin);
+                            }
+
+                            let modal_action = ModalAction::default();
+                            let message = MessageToBackend::CreateAutomodpackInstance {
+                                name: name.as_str().into(),
+                                version: minecraft_version.as_ref().into(),
+                                loader,
+                                loader_version: loader_version.as_deref().map(ustr::Ustr::from),
+                                server_address: address.into(),
+                                modal_action: modal_action.clone(),
+                            };
+                            // Close first: the sync that follows can open the certificate
+                            // dialog, and closing the top dialog must not close that one.
+                            window.close_dialog(cx);
+                            crate::modals::generic::show_modal(
+                                window,
+                                cx,
+                                t::automodpack::sync::title().into(),
+                                t::automodpack::sync::error().into(),
+                                modal_action,
+                            );
+                            this.backend_handle.send(message);
+                        })),
+                ),
+        )
+    }
+
     pub fn render(&mut self, modal: Dialog, _window: &mut Window, cx: &mut Context<Self>) -> Dialog {
-        if self.importing {
-            return self.render_import(modal, cx);
+        match self.mode {
+            CreateInstanceMode::Import => return self.render_import(modal, cx),
+            CreateInstanceMode::Automodpack => return self.render_automodpack(modal, cx),
+            CreateInstanceMode::New => {},
         }
 
         if let Some(error) = self.error_loading_versions.clone() {
@@ -349,63 +650,63 @@ impl CreateInstanceModalState {
                 .footer(Button::new("ok").label(t::common::ok()).on_click(|_, window, cx| window.close_dialog(cx)));
         }
 
-        let version_dropdown;
-        let show_snapshots_button;
-        let loader_button_group;
-
-        if !self.loaded_versions {
-            version_dropdown = Select::new(&self.minecraft_version_dropdown)
-                .w_full()
-                .disabled(true)
-                .placeholder(t::instance::versions_loading::game_versions())
-                .search_placeholder(t::common::search());
-            show_snapshots_button = Skeleton::new().w_full().min_h_4().max_h_4().rounded_md().into_any_element();
-            loader_button_group = Skeleton::new().w_full().min_h_8().max_h_8().rounded_md().into_any_element();
+        let (version_dropdown, show_snapshots_button, loader_button_group) = if !self.loaded_versions {
+            (
+                Select::new(&self.minecraft_version_dropdown)
+                    .w_full()
+                    .disabled(true)
+                    .placeholder(t::instance::versions_loading::game_versions())
+                    .search_placeholder(t::common::search()),
+                Skeleton::new().w_full().min_h_4().max_h_4().rounded_md().into_any_element(),
+                Skeleton::new().w_full().min_h_8().max_h_8().rounded_md().into_any_element(),
+            )
         } else {
-            version_dropdown = Select::new(&self.minecraft_version_dropdown)
-                .title_prefix(format!("{}: ", t::instance::mc_version()))
-                .search_placeholder(t::common::search());
-            show_snapshots_button = Checkbox::new("show_snapshots")
-                .checked(InterfaceConfig::get(cx).show_snapshots_in_create_instance)
-                .label(t::instance::show_snapshots())
-                .on_click(cx.listener(move |this, show, window, cx| {
-                    InterfaceConfig::get_mut(cx).show_snapshots_in_create_instance = *show;
-                    this.reload_version_dropdown(window, cx);
-                }))
-                .into_any_element();
-            loader_button_group = ButtonGroup::new("loader")
-                .outline()
-                .h_full()
-                .child(
-                    Button::new("loader-vanilla")
-                        .label(t::instance::vanilla())
-                        .selected(self.selected_loader == Loader::Vanilla),
-                )
-                .child(
-                    Button::new("loader-fabric")
-                        .label(t::modrinth::category::fabric())
-                        .selected(self.selected_loader == Loader::Fabric),
-                )
-                .child(
-                    Button::new("loader-forge")
-                        .label(t::modrinth::category::forge())
-                        .selected(self.selected_loader == Loader::Forge),
-                )
-                .child(
-                    Button::new("loader-neoforge")
-                        .label(t::modrinth::category::neoforge())
-                        .selected(self.selected_loader == Loader::NeoForge),
-                )
-                .on_click(cx.listener(move |this, selected: &Vec<usize>, _, _| {
-                    match selected.first() {
-                        Some(0) => this.selected_loader = Loader::Vanilla,
-                        Some(1) => this.selected_loader = Loader::Fabric,
-                        Some(2) => this.selected_loader = Loader::Forge,
-                        Some(3) => this.selected_loader = Loader::NeoForge,
-                        _ => {},
-                    };
-                }))
-                .into_any_element();
+            (
+                Select::new(&self.minecraft_version_dropdown)
+                    .title_prefix(format!("{}: ", t::instance::mc_version()))
+                    .search_placeholder(t::common::search()),
+                Checkbox::new("show_snapshots")
+                    .checked(InterfaceConfig::get(cx).show_snapshots_in_create_instance)
+                    .label(t::instance::show_snapshots())
+                    .on_click(cx.listener(move |this, show, window, cx| {
+                        InterfaceConfig::get_mut(cx).show_snapshots_in_create_instance = *show;
+                        this.reload_version_dropdown(window, cx);
+                    }))
+                    .into_any_element(),
+                ButtonGroup::new("loader")
+                    .outline()
+                    .h_full()
+                    .child(
+                        Button::new("loader-vanilla")
+                            .label(t::instance::vanilla())
+                            .selected(self.selected_loader == Loader::Vanilla),
+                    )
+                    .child(
+                        Button::new("loader-fabric")
+                            .label(t::modrinth::category::fabric())
+                            .selected(self.selected_loader == Loader::Fabric),
+                    )
+                    .child(
+                        Button::new("loader-forge")
+                            .label(t::modrinth::category::forge())
+                            .selected(self.selected_loader == Loader::Forge),
+                    )
+                    .child(
+                        Button::new("loader-neoforge")
+                            .label(t::modrinth::category::neoforge())
+                            .selected(self.selected_loader == Loader::NeoForge),
+                    )
+                    .on_click(cx.listener(move |this, selected: &Vec<usize>, _, _| {
+                        match selected.first() {
+                            Some(0) => this.selected_loader = Loader::Vanilla,
+                            Some(1) => this.selected_loader = Loader::Fabric,
+                            Some(2) => this.selected_loader = Loader::Forge,
+                            Some(3) => this.selected_loader = Loader::NeoForge,
+                            _ => {},
+                        };
+                    }))
+                    .into_any_element(),
+            )
         };
 
         let content = v_flex()
@@ -544,6 +845,27 @@ impl CreateInstanceModalState {
                 )
             })
     }
+}
+
+fn info_row(label: impl Into<SharedString>, value: impl Into<SharedString>, muted: Hsla) -> impl IntoElement {
+    h_flex()
+        .gap_2()
+        .justify_between()
+        .child(div().text_sm().text_color(muted).child(label.into()))
+        .child(div().text_sm().child(value.into()))
+}
+
+fn unique_name(existing: &[SharedString], base: SharedString) -> SharedString {
+    if !existing.contains(&base) {
+        return base;
+    }
+    for i in 1..32 {
+        let candidate = SharedString::from(format!("{base} ({i})"));
+        if !existing.contains(&candidate) {
+            return candidate;
+        }
+    }
+    base
 }
 
 pub fn open_create_instance(

@@ -8,7 +8,7 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Disableable, Icon, IndexPath, Sizable, WindowExt,
+    ActiveTheme as _, Disableable, Icon, IndexPath, Sizable, StyledExt, WindowExt,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     h_flex,
@@ -25,8 +25,8 @@ use schema::{
     instance::{
         AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceJavaRuntimeConfiguration,
         InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceLinuxWrapperConfiguration,
-        InstanceMemoryConfiguration, InstanceSystemLibrariesConfiguration, InstanceWrapperCommandConfiguration,
-        LwjglLibraryPath, UpdateChannel,
+        InstanceMemoryConfiguration, InstanceSandboxSettings, InstanceSystemLibrariesConfiguration,
+        InstanceWrapperCommandConfiguration, LwjglLibraryPath, SandboxPathRule, SandboxPermission, UpdateChannel,
     },
     loader::Loader,
     version_manifest::MinecraftVersionManifest,
@@ -40,6 +40,7 @@ use crate::{
         java_runtime_picker::{self, JavaRuntimeSelect},
         named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem},
         path_label::PathLabel,
+        sandbox_permissions::{permission_from_flags, permission_short_label},
     },
     entity::{
         DataEntities,
@@ -63,6 +64,21 @@ enum NewNameChangeState {
     Pending,
 }
 
+#[derive(Clone)]
+struct SandboxAllowedPathEntry {
+    path: Arc<str>,
+    permission: SandboxPermission,
+}
+
+impl SandboxAllowedPathEntry {
+    fn new(path: impl Into<Arc<str>>, permission: SandboxPermission) -> Self {
+        Self {
+            path: path.into(),
+            permission,
+        }
+    }
+}
+
 pub struct InstanceSettingsSubpage {
     data: DataEntities,
     instance: Entity<InstanceEntry>,
@@ -80,6 +96,16 @@ pub struct InstanceSettingsSubpage {
     disable_file_syncing: bool,
     sandbox_available: bool,
     sandbox: bool,
+    sandbox_default_deny: bool,
+    sandbox_allow_minecraft_paths: bool,
+    sandbox_allow_network: bool,
+    sandbox_default_rules: bool,
+    sandbox_override_defaults: bool,
+    sandbox_allowed_paths: Vec<SandboxAllowedPathEntry>,
+    sandbox_new_path: Entity<InputState>,
+    sandbox_new_path_read: bool,
+    sandbox_new_path_write: bool,
+    sandbox_new_path_exec: bool,
     skip_integrity_checks: bool,
 
     memory_override_enabled: bool,
@@ -146,6 +172,11 @@ impl InstanceSettingsSubpage {
         let account = entry.configuration.preferred_account;
         let disable_file_syncing = entry.configuration.disable_file_syncing;
         let sandbox = entry.configuration.sandbox;
+        let sandbox_settings = entry.configuration.sandbox_settings.clone();
+        let sandbox_allow_network = sandbox_settings.as_ref().map(|s| s.allow_network).unwrap_or(true);
+        let sandbox_default_rules = sandbox_settings.as_ref().map(|s| s.default_rules).unwrap_or(true);
+        let sandbox_override_defaults =
+            entry.configuration.sandbox_override_defaults.unwrap_or(sandbox_settings.is_some());
         let skip_integrity_checks = entry.configuration.skip_integrity_checks;
 
         let sandbox_available = if cfg!(target_os = "linux") {
@@ -280,6 +311,12 @@ impl InstanceSettingsSubpage {
             cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).default_value(jvm_flags.flags));
         cx.subscribe(&jvm_flags_input_state, Self::on_jvm_flags_changed).detach();
 
+        let sandbox_new_path = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(String::new())
+                .placeholder(t::instance::security::sandbox_enter_path())
+        });
+
         let mut page = Self {
             data: data.clone(),
             instance: instance.clone(),
@@ -296,6 +333,24 @@ impl InstanceSettingsSubpage {
             disable_file_syncing,
             sandbox_available,
             sandbox,
+            sandbox_default_deny: sandbox_settings.as_ref().map(|s| s.default_deny).unwrap_or(false),
+            sandbox_allow_minecraft_paths: sandbox_settings.as_ref().map(|s| s.allow_minecraft_paths).unwrap_or(true),
+            sandbox_allow_network,
+            sandbox_default_rules,
+            sandbox_allowed_paths: sandbox_settings
+                .as_ref()
+                .map(|s| {
+                    s.allowed_paths
+                        .iter()
+                        .map(|rule| SandboxAllowedPathEntry::new(rule.path.clone(), rule.permission))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            sandbox_new_path,
+            sandbox_new_path_read: true,
+            sandbox_new_path_write: true,
+            sandbox_new_path_exec: false,
+            sandbox_override_defaults,
             skip_integrity_checks,
             memory_override_enabled: memory.enabled,
             memory_min_input_state,
@@ -852,10 +907,213 @@ impl InstanceSettingsSubpage {
             });
         });
     }
+
+    fn send_sandbox_settings(&mut self) {
+        self.backend_handle.send(MessageToBackend::SetInstanceSandboxSettings {
+            id: self.instance_id,
+            settings: InstanceSandboxSettings {
+                allow_network: self.sandbox_allow_network,
+                default_rules: self.sandbox_default_rules,
+                default_deny: self.sandbox_default_deny,
+                allow_minecraft_paths: self.sandbox_allow_minecraft_paths,
+                allowed_paths: self
+                    .sandbox_allowed_paths
+                    .iter()
+                    .map(|entry| SandboxPathRule {
+                        path: entry.path.clone(),
+                        permission: entry.permission,
+                    })
+                    .collect(),
+            },
+        });
+    }
+
+    fn add_allowed_path(&mut self, path: impl Into<Arc<str>>) {
+        let path = path.into();
+        let permission =
+            permission_from_flags(self.sandbox_new_path_read, self.sandbox_new_path_write, self.sandbox_new_path_exec);
+        if path.is_empty() {
+            return;
+        }
+        if let Some(existing) = self.sandbox_allowed_paths.iter_mut().find(|entry| entry.path == path) {
+            existing.permission = permission;
+        } else {
+            self.sandbox_allowed_paths.push(SandboxAllowedPathEntry::new(path, permission));
+        }
+        self.send_sandbox_settings();
+    }
+}
+
+impl InstanceSettingsSubpage {
+    fn render_sandbox_paths(&mut self, editable: bool, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let row_border = cx.theme().border;
+        let badge_bg = cx.theme().secondary;
+        let badge_fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+
+        let mut rows = Vec::with_capacity(self.sandbox_allowed_paths.len());
+        for entry in &self.sandbox_allowed_paths {
+            let path = entry.path.clone();
+            let permission = entry.permission;
+            let display_path = path.to_string();
+            rows.push(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .px_2()
+                    .py_1p5()
+                    .border_1()
+                    .border_color(row_border)
+                    .rounded_md()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_sm()
+                            .child(SharedString::from(display_path)),
+                    )
+                    .child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(badge_bg)
+                            .text_color(badge_fg)
+                            .text_xs()
+                            .font_medium()
+                            .child(permission_short_label(permission)),
+                    )
+                    .child(
+                        Button::new(format!("sandbox_remove_path_{}", path))
+                            .icon(PandoraIcon::Trash2)
+                            .ghost()
+                            .small()
+                            .tooltip(t::common::remove())
+                            .on_click(cx.listener(move |page, _, _, _| {
+                                page.sandbox_allowed_paths.retain(|e| e.path != path);
+                                page.send_sandbox_settings();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        if rows.is_empty() {
+            rows.push(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(t::instance::security::sandbox_no_paths())
+                    .into_any_element(),
+            );
+        }
+
+        let permission_buttons = h_flex()
+            .gap_1()
+            .child(self.sandbox_permission_toggle(
+                "sandbox_new_perm_read",
+                "R",
+                "Read",
+                self.sandbox_new_path_read,
+                editable,
+                |page| page.sandbox_new_path_read = !page.sandbox_new_path_read,
+                cx,
+            ))
+            .child(self.sandbox_permission_toggle(
+                "sandbox_new_perm_write",
+                "W",
+                "Write",
+                self.sandbox_new_path_write,
+                editable,
+                |page| page.sandbox_new_path_write = !page.sandbox_new_path_write,
+                cx,
+            ))
+            .child(self.sandbox_permission_toggle(
+                "sandbox_new_perm_exec",
+                "X",
+                "Execute",
+                self.sandbox_new_path_exec,
+                editable,
+                |page| page.sandbox_new_path_exec = !page.sandbox_new_path_exec,
+                cx,
+            ));
+
+        v_flex()
+            .gap_1()
+            .child(crate::labelled(
+                t::instance::security::sandbox_allowed_paths(),
+                v_flex().gap_1().children(rows),
+            ))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.sandbox_new_path).disabled(!editable)))
+                    .child(permission_buttons)
+                    .child(
+                        Button::new("sandbox_choose_path")
+                            .icon(PandoraIcon::Folder)
+                            .ghost()
+                            .small()
+                            .disabled(!editable)
+                            .tooltip(t::instance::security::sandbox_choose_path())
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                page.select_file(
+                                    t::instance::security::sandbox_choose_path(),
+                                    |this, path| {
+                                        if let Some(path) = path {
+                                            this.add_allowed_path(path.to_string_lossy().to_string());
+                                        }
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(Button::new("sandbox_add_path").label(t::common::add()).disabled(!editable).on_click(
+                        cx.listener(|page, _, window, cx| {
+                            let value = page.sandbox_new_path.read(cx).value().to_string();
+                            if !value.trim().is_empty() {
+                                page.add_allowed_path(value);
+                                page.sandbox_new_path.update(cx, |input, cx| {
+                                    input.set_value("", window, cx);
+                                });
+                            }
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn sandbox_permission_toggle(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        tooltip: &'static str,
+        active: bool,
+        editable: bool,
+        toggle: impl Fn(&mut Self) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut button = Button::new(id).label(label).small().disabled(!editable).tooltip(tooltip);
+        if active {
+            button = button.success();
+        }
+        button
+            .on_click(cx.listener(move |page, _, _, cx| {
+                toggle(page);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
 }
 
 impl Render for InstanceSettingsSubpage {
-    fn render(&mut self, _window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         let theme_radius = cx.theme().radius;
         let theme_border = cx.theme().border;
 
@@ -1050,23 +1308,106 @@ impl Render for InstanceSettingsSubpage {
             ))
             .child(crate::labelled(
                 t::instance::security::label(),
-                Checkbox::new("sandbox")
-                    .label(t::instance::security::sandbox())
-                    .disabled(!self.sandbox && !self.sandbox_available)
-                    .tooltip(if self.sandbox_available {
-                        t::instance::security::sandbox::tooltip()
-                    } else {
-                        t::instance::security::sandbox::not_available()
+                v_flex()
+                    .gap_1()
+                    .child(
+                        Checkbox::new("sandbox")
+                            .label(t::instance::security::sandbox())
+                            .disabled(!self.sandbox && !self.sandbox_available)
+                            .tooltip(if self.sandbox_available {
+                                t::instance::security::sandbox::tooltip()
+                            } else {
+                                t::instance::security::sandbox::not_available()
+                            })
+                            .checked(self.sandbox)
+                            .on_click(cx.listener(|page, value, _, _| {
+                                page.sandbox = *value;
+                                page.backend_handle.send(MessageToBackend::SetInstanceSandboxing {
+                                    id: page.instance_id,
+                                    sandbox: *value,
+                                });
+                            })),
+                    )
+                    .child(
+                        Checkbox::new("sandbox_override_defaults")
+                            .label(t::instance::security::sandbox_override_defaults())
+                            .disabled(!self.sandbox || !self.sandbox_available)
+                            .tooltip(t::instance::security::sandbox_override_defaults::tooltip())
+                            .checked(self.sandbox_override_defaults)
+                            .on_click(cx.listener(|page, value, _, _| {
+                                page.sandbox_override_defaults = *value;
+                                page.backend_handle.send(MessageToBackend::SetInstanceSandboxOverrideDefaults {
+                                    id: page.instance_id,
+                                    override_defaults: *value,
+                                });
+                                if *value {
+                                    page.send_sandbox_settings();
+                                }
+                            })),
+                    ),
+            ))
+            .child({
+                let sandbox_editable = self.sandbox && self.sandbox_available && self.sandbox_override_defaults;
+                v_flex()
+                    .gap_2()
+                    .when(!sandbox_editable, |this| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(t::instance::security::sandbox_using_defaults()),
+                        )
                     })
-                    .checked(self.sandbox)
-                    .on_click(cx.listener(|page, value, _, _| {
-                        page.sandbox = *value;
-                        page.backend_handle.send(MessageToBackend::SetInstanceSandboxing {
-                            id: page.instance_id,
-                            sandbox: *value,
-                        });
-                    })),
-            ));
+                    .child(
+                        Checkbox::new("sandbox_network")
+                            .label(t::instance::security::sandbox_network())
+                            .disabled(!sandbox_editable)
+                            .tooltip(if self.sandbox_available {
+                                t::instance::security::sandbox_network::tooltip()
+                            } else {
+                                t::instance::security::sandbox::not_available()
+                            })
+                            .checked(self.sandbox_allow_network)
+                            .on_click(cx.listener(|page, value, _, _| {
+                                page.sandbox_allow_network = *value;
+                                page.send_sandbox_settings();
+                            })),
+                    )
+                    .child(
+                        Checkbox::new("sandbox_default_rules")
+                            .label(t::instance::security::sandbox_default_rules())
+                            .disabled(!sandbox_editable)
+                            .tooltip(t::instance::security::sandbox_default_rules::tooltip())
+                            .checked(self.sandbox_default_rules)
+                            .on_click(cx.listener(|page, value, _, _| {
+                                page.sandbox_default_rules = *value;
+                                page.send_sandbox_settings();
+                            })),
+                    )
+                    .child(
+                        Checkbox::new("sandbox_default_deny")
+                            .label(t::instance::security::sandbox_default_deny())
+                            .disabled(!sandbox_editable)
+                            .tooltip(t::instance::security::sandbox_default_deny::tooltip())
+                            .checked(self.sandbox_default_deny)
+                            .on_click(cx.listener(|page, value, _, _| {
+                                page.sandbox_default_deny = *value;
+                                page.send_sandbox_settings();
+                            })),
+                    )
+                    .child(
+                        Checkbox::new("sandbox_allow_minecraft_paths")
+                            .label(t::instance::security::sandbox_allow_minecraft_paths())
+                            .disabled(!sandbox_editable)
+                            .tooltip(t::instance::security::sandbox_allow_minecraft_paths::tooltip())
+                            .checked(self.sandbox_allow_minecraft_paths)
+                            .on_click(cx.listener(|page, value, _, _| {
+                                page.sandbox_allow_minecraft_paths = *value;
+                                page.send_sandbox_settings();
+                            })),
+                    )
+                    .child(self.render_sandbox_paths(sandbox_editable, window, cx))
+            });
 
         let runtime_content = v_flex()
             .gap_4()

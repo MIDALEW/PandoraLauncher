@@ -1,5 +1,6 @@
 use std::{
     borrow::Cow,
+    collections::HashMap,
     fmt::Debug,
     path::{Path, PathBuf},
     sync::Arc,
@@ -505,6 +506,56 @@ impl MetadataItem for ModrinthVersionUpdateMetadataItem {
     }
 }
 
+#[derive(Serialize)]
+struct VersionsUpdateRequest<'a> {
+    hashes: &'a [Arc<str>],
+    algorithm: &'static str,
+    loaders: &'a [ModrinthLoader],
+    game_versions: &'a [Ustr],
+    version_types: &'static [ModrinthVersionType],
+}
+
+/// Looks up several files at once, which is how the update check avoids one request per mod.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct ModrinthVersionsUpdateMetadataItem {
+    pub hashes: Arc<[Arc<str>]>,
+    pub params: VersionUpdateParameters,
+}
+
+impl MetadataItem for ModrinthVersionsUpdateMetadataItem {
+    /// The versions Modrinth found for the hashes it had anything for, by hash. Hashes with no
+    /// matching version are simply absent, rather than an error like the single-file endpoint.
+    type T = HashMap<Arc<str>, ModrinthVersionFileUpdateResult>;
+
+    fn request(&self, client: &reqwest::Client) -> RequestBuilder {
+        client
+            .post("https://api.modrinth.com/v2/version_files/update")
+            .json(&VersionsUpdateRequest {
+                hashes: &self.hashes[..],
+                algorithm: "sha1",
+                loaders: &self.params.loaders[..],
+                game_versions: &self.params.game_versions[..],
+                version_types: self.params.version_types,
+            })
+    }
+
+    fn host(&self) -> &str {
+        "api.modrinth.com"
+    }
+
+    fn expires(&self) -> bool {
+        true
+    }
+
+    fn state(&self, states: &mut MetadataManagerStates) -> MetaStateWrapper<Self::T> {
+        states.modrinth_versions_v2_updates.entry(self.clone()).or_default().clone()
+    }
+
+    fn deserialize(bytes: &[u8]) -> Result<Self::T, MetaLoadError> {
+        Ok(serde_json::from_slice(bytes)?)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Hash, PartialEq, Eq)]
 pub struct VersionV3UpdateParameters {
     pub loaders: Arc<[Arc<str>]>,
@@ -825,11 +876,12 @@ impl<'a> MetadataItem for CurseforgeGetModsMetadataItem<'a> {
     type T = CurseforgeGetModsResult;
 
     fn request(&self, client: &reqwest::Client) -> RequestBuilder {
-        let ids = self.0.mod_ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        // CurseForge only serves this as a POST with a JSON body; the old GET with a
+        // `modIds` query string now answers 404.
         client
-            .get("https://api.curseforge.com/v1/mods")
-            .query(&[("modIds", ids)])
+            .post("https://api.curseforge.com/v1/mods")
             .header("x-api-key", CURSEFORGE_API_KEY)
+            .json(self.0)
     }
 
     fn host(&self) -> &str {

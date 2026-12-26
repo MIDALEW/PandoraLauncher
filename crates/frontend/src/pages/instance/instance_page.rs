@@ -2,6 +2,7 @@ use bridge::{
     handle::BackendHandle,
     instance::{InstanceID, InstanceStatus},
     message::MessageToBackend,
+    modal_action::ModalAction,
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -64,6 +65,7 @@ impl Page for InstancePage {
         let id = instance.id;
         let name = instance.name.clone();
         let data = self.data.clone();
+        let sync_backend_handle = data.backend_handle.clone();
 
         let button =
             match instance.status {
@@ -167,7 +169,33 @@ impl Page for InstancePage {
                 }
             });
 
-        h_flex().gap_3().child(button).child(open_dot_minecraft_button)
+        let sync_modpack_button = instance.configuration.automodpack.is_some().then(|| {
+            let backend_handle = sync_backend_handle.clone();
+            Button::new("sync_automodpack")
+                .info()
+                .icon(PandoraIcon::Download)
+                .label(t::automodpack::sync::button())
+                .on_click(move |_, window, cx| {
+                    let modal_action = ModalAction::default();
+                    backend_handle.send(MessageToBackend::AutomodpackSyncInstance {
+                        id,
+                        modal_action: modal_action.clone(),
+                    });
+                    crate::modals::generic::show_modal(
+                        window,
+                        cx,
+                        t::automodpack::sync::title().into(),
+                        t::automodpack::sync::error().into(),
+                        modal_action,
+                    );
+                })
+        });
+
+        h_flex()
+            .gap_3()
+            .child(button)
+            .child(open_dot_minecraft_button)
+            .children(sync_modpack_button)
     }
 
     fn scrollable(&self, _cx: &App) -> bool {

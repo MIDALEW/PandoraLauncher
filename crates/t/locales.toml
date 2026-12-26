@@ -1227,6 +1227,11 @@ sv = "Sök..."
 ru = "Поиск..."
 fr = "Rechercher..."
 it = "Cerca..."
+[common.remove]
+en = "Remove"
+de = "Entfernen"
+fr = "Supprimer"
+
 [common.no_results]
 en = "No results!"
 tr = "Sonuç bulunamadı!"
@@ -1336,6 +1341,10 @@ fr = "Annuler"
 it = "Annulla"
 [common.save]
 en = "Save"
+[common.add]
+en = "Add"
+de = "Hinzufügen"
+fr = "Ajouter"
 [common.rename]
 en = "Rename"
 tr = "Yeniden adlandır"
@@ -2769,6 +2778,81 @@ hu = "Nem lehet izolálni: hiányzó bwrap és xdg-dbus-proxy parancsok"
 ru = "Невозможно использовать песочницу: отсутствуют команды bwrap и xdg-dbus-proxy"
 fr = "Impossible de lancer le mode sandbox : les commandes bwrap et xdg-dbus-proxy sont manquantes"
 it = "Impossibile isolare: mancano i comandi bwrap e xdg-dbus-proxy"
+
+[instance.security.sandbox_override_defaults]
+en = "Override default sandboxing settings"
+de = "Standard-Sandbox-Einstellungen überschreiben"
+fr = "Remplacer les paramètres de sandbox par défaut"
+
+[instance.security.sandbox_override_defaults.tooltip]
+en = "Use this instance's own sandbox settings instead of the defaults from Settings -> Sandboxing"
+de = "Die eigenen Sandbox-Einstellungen dieser Instanz anstelle der Standards aus Einstellungen -> Sandbox verwenden"
+fr = "Utiliser les paramètres de sandbox de cette instance au lieu des valeurs par défaut de Paramètres -> Sandbox"
+
+[instance.security.sandbox_using_defaults]
+en = "Using the global sandbox defaults from Settings -> Sandboxing"
+de = "Es werden die globalen Sandbox-Standardwerte aus Einstellungen -> Sandbox verwendet"
+fr = "Utilisation des paramètres de sandbox globaux par défaut depuis Paramètres -> Sandbox"
+
+[instance.security.sandbox_network]
+en = "Allow network access"
+de = "Netzwerkzugriff erlauben"
+fr = "Autoriser l'accès réseau"
+
+[instance.security.sandbox_network.tooltip]
+en = "Allow the sandboxed instance to create outbound network connections"
+de = "Erlaubt der sandboxierten Instanz ausgehende Netzwerkverbindungen"
+fr = "Permettre à l'instance sandboxée de créer des connexions réseau sortantes"
+
+[instance.security.sandbox_default_rules]
+en = "Apply default path rules"
+de = "Standardpfadregeln anwenden"
+fr = "Appliquer les règles de chemin par défaut"
+
+[instance.security.sandbox_default_rules.tooltip]
+en = "Block access to sensitive paths such as SSH keys, browser profiles, and credential stores"
+de = "Blockiert den Zugriff auf sensible Pfade wie SSH-Schlüssel, Browserprofile und Anmeldeinformationen"
+fr = "Bloquer l'accès aux chemins sensibles tels que les clés SSH, les profils de navigateur et les magasins d'identifiants"
+
+[instance.security.sandbox_default_deny]
+en = "Default deny (Minecraft folder only)"
+de = "Standardmäßig verweigern (nur Minecraft-Ordner)"
+fr = "Refus par défaut (dossier Minecraft uniquement)"
+
+[instance.security.sandbox_default_deny.tooltip]
+en = "Restrict the instance to its own Minecraft folder plus explicitly allowed paths. Everything else is excluded."
+de = "Die Instanz auf ihren eigenen Minecraft-Ordner und explizit erlaubte Pfade beschränken. Alles andere wird ausgeschlossen."
+fr = "Restreindre l'instance à son propre dossier Minecraft plus les chemins explicitement autorisés. Tout le reste est exclu."
+
+[instance.security.sandbox_allow_minecraft_paths]
+en = "Allow paths needed by Minecraft"
+de = "Von Minecraft benötigte Pfade erlauben"
+fr = "Autoriser les chemins nécessaires à Minecraft"
+
+[instance.security.sandbox_allow_minecraft_paths.tooltip]
+en = "Keep granting the game files, libraries, assets, Java runtime and system paths Minecraft needs to launch, plus the paths used by wrappers such as gamemoderun and MangoHud. Enabled by default; disabling it can prevent the game from starting unless you allow those paths manually."
+de = "Gewährt weiterhin die Spieldateien, Bibliotheken, Assets, Java-Laufzeit und Systempfade, die Minecraft zum Starten benötigt, sowie die Pfade für Wrapper wie gamemoderun und MangoHud. Standardmäßig aktiviert; Deaktivieren kann den Spielstart verhindern, wenn diese Pfade nicht manuell erlaubt werden."
+fr = "Continue d'autoriser les fichiers de jeu, bibliothèques, ressources, le runtime Java et les chemins système dont Minecraft a besoin pour démarrer, ainsi que les chemins utilisés par des wrappers comme gamemoderun et MangoHud. Activé par défaut ; le désactiver peut empêcher le jeu de démarrer si ces chemins ne sont pas autorisés manuellement."
+
+[instance.security.sandbox_allowed_paths]
+en = "Allowed paths"
+de = "Erlaubte Pfade"
+fr = "Chemins autorisés"
+
+[instance.security.sandbox_enter_path]
+en = "Enter a path..."
+de = "Pfad eingeben..."
+fr = "Entrez un chemin..."
+
+[instance.security.sandbox_choose_path]
+en = "Choose a file or folder to allow"
+de = "Eine Datei oder einen Ordner zum Erlauben auswählen"
+fr = "Choisissez un fichier ou un dossier à autoriser"
+
+[instance.security.sandbox_no_paths]
+en = "No extra paths allowed yet"
+de = "Noch keine zusätzlichen Pfade erlaubt"
+fr = "Aucun chemin supplémentaire autorisé pour le moment"
 
 [instance.update_channel.label]
 en = "Update Channel"
@@ -4271,6 +4355,8 @@ hu = "Bekapcsolt először"
 ru = "Сначала включённые"
 fr = "Activé en premier"
 it = "Attivato per primo"
+[instance.content.updatable_first]
+en = "Can be updated first"
 [instance.content.version_filter.any]
 en = "Any version"
 [instance.content.version_filter.any_short]
@@ -4845,6 +4931,16 @@ tr = "Genel"
 ru = "Общие настройки"
 hu = "Általános"
 
+[settings.sandboxing]
+en = "Sandboxing"
+de = "Sandbox"
+fr = "Sandbox"
+
+[settings.sandboxing.allowed_paths_desc]
+en = "Extra paths every sandboxed instance may access, unless the instance overrides the defaults. R = read, W = write, X = execute; combine them as needed."
+de = "Zusätzliche Pfade, auf die jede sandboxierte Instanz zugreifen darf, sofern die Instanz die Standardwerte nicht überschreibt. R = Lesen, W = Schreiben, X = Ausführen; beliebig kombinierbar."
+fr = "Chemins supplémentaires accessibles à chaque instance sandboxée, sauf si l'instance remplace les valeurs par défaut. R = lecture, W = écriture, X = exécution ; combinables librement."
+
 [settings.general.general.language]
 en = "Language"
 tr = "Dil"
@@ -4902,6 +4998,16 @@ en = "Quick delete skins"
 en = "Shift+Click the delete skin button to skip the confirmation"
 de = "Shift+Klick um Skin-Löschungsbestätigung zu überspringen"
 hu = "Shift+Katt a skin törlésének megerősítésének az átlépéséhez"
+
+[settings.general.general.sandbox_all_instances]
+en = "Sandbox all instances"
+de = "Alle Instanzen isolieren"
+fr = "Isoler toutes les instances"
+
+[settings.general.general.sandbox_all_instances_desc]
+en = "Sandbox every instance at launch unless the instance has its own sandbox settings. Only takes effect when sandboxing is available."
+de = "Jede Instanz beim Start isolieren, sofern die Instanz keine eigenen Isolierungseinstellungen hat. Gilt nur, wenn Isolierung verfügbar ist."
+fr = "Isoler chaque instance au lancement, sauf si l'instance possède ses propres réglages d'isolation. Prend effet seulement si l'isolation est disponible."
 [settings.general.general.live_game_output_display]
 en = "Live game output display"
 tr = "Canlı oyun çıktısı görünümü"
@@ -6960,3 +7066,44 @@ en = "Remove"
 en = "Neither instance has any mods."
 [server.sync.apply]
 en = "Apply sync"
+
+[automodpack.server_address]
+en = "AutoModpack server address"
+[automodpack.create.title]
+en = "Create AutoModpack instance"
+[automodpack.create.address_placeholder]
+en = "play.example.com:25565"
+[automodpack.create.address_hint]
+en = "The server address, optionally with a certificate pin: host[:port][#amp1=<fingerprint>]"
+[automodpack.fingerprint.title]
+en = "Verify the AutoModpack server"
+[automodpack.fingerprint.connecting]
+en = "Connecting to ${address: &str}"
+[automodpack.fingerprint.certificate]
+en = "Server certificate fingerprint (SHA-256)"
+[automodpack.fingerprint.first_connect]
+en = "This is the first time this server has been seen. Only trust it if you expect the modpack to come from it: it can send mods and other files that the game will run."
+[automodpack.fingerprint.changed]
+en = "The certificate fingerprint is different from the one trusted before. This can be a server change, but it can also mean the connection is being intercepted. Only trust it if you know the server changed."
+[automodpack.fingerprint.trust]
+en = "Trust and continue"
+[automodpack.create.tab]
+en = "AutoModpack"
+[automodpack.create.check]
+en = "Check server"
+[automodpack.create.checking]
+en = "Checking the server..."
+[automodpack.create.check_hint]
+en = "Enter the server address and check it to read the modpack's Minecraft version and mod loader."
+[automodpack.create.check_failed]
+en = "Unable to read the server"
+[automodpack.create.modpack]
+en = "Modpack"
+[automodpack.create.loader_version]
+en = "Loader version"
+[automodpack.sync.title]
+en = "Syncing AutoModpack modpack"
+[automodpack.sync.error]
+en = "AutoModpack sync failed"
+[automodpack.sync.button]
+en = "Sync modpack"

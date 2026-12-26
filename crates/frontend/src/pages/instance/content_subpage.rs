@@ -217,6 +217,26 @@ impl ContentType {
         }
     }
 
+    fn sort_updatable_first(self, config: &InterfaceConfig) -> bool {
+        match self {
+            ContentType::Mods => config.instance_mods_sort_updatable_first,
+            ContentType::ResourcePacks => config.instance_resourcepacks_sort_updatable_first,
+            ContentType::Shaders => config.instance_shaders_sort_updatable_first,
+            ContentType::Plugins => config.instance_plugins_sort_updatable_first,
+            ContentType::Datapacks => config.instance_datapacks_sort_updatable_first,
+        }
+    }
+
+    fn set_sort_updatable_first(self, config: &mut InterfaceConfig, value: bool) {
+        match self {
+            ContentType::Mods => config.instance_mods_sort_updatable_first = value,
+            ContentType::ResourcePacks => config.instance_resourcepacks_sort_updatable_first = value,
+            ContentType::Shaders => config.instance_shaders_sort_updatable_first = value,
+            ContentType::Plugins => config.instance_plugins_sort_updatable_first = value,
+            ContentType::Datapacks => config.instance_datapacks_sort_updatable_first = value,
+        }
+    }
+
     fn display(self, config: &InterfaceConfig) -> ContentListDisplay {
         config.content_list_display(self.content_folder())
     }
@@ -250,6 +270,7 @@ impl InstanceContentSubpage {
         let config = InterfaceConfig::get(cx);
         let mut sort_key = content_type.sort_key(config);
         let enabled_first = content_type.sort_enabled_first(config);
+        let updatable_first = content_type.sort_updatable_first(config);
 
         let valid_sort_modes = content_type.valid_sort_modes();
         if !valid_sort_modes.contains(&sort_key) {
@@ -265,6 +286,7 @@ impl InstanceContentSubpage {
             instance_version,
             sort_key,
             enabled_first,
+            updatable_first,
             updating.clone(),
         );
 
@@ -339,12 +361,13 @@ impl InstanceContentSubpage {
                 }
 
                 let enabled_first = this.content_type.sort_enabled_first(config);
+                let updatable_first = this.content_type.sort_updatable_first(config);
                 this.content_type.set_sort_key(config, sort_key);
 
                 let content = combined_content_of(&this.content, this.mods_content.as_ref(), cx);
                 let content_list = this.content_list.clone();
                 cx.update_entity(&content_list, |list, cx| {
-                    list.delegate_mut().set_sort_options(sort_key, enabled_first);
+                    list.delegate_mut().set_sort_options(sort_key, enabled_first, updatable_first);
                     list.delegate_mut().set_content(&content, cx);
                     cx.notify();
                 });
@@ -434,9 +457,13 @@ impl Render for InstanceContentSubpage {
                 cx.notify();
             });
         }
-        let (source, sort_enabled_first) = {
+        let (source, sort_enabled_first, sort_updatable_first) = {
             let config = InterfaceConfig::get(cx);
-            (config.preferred_add_content_source, self.content_type.sort_enabled_first(config))
+            (
+                config.preferred_add_content_source,
+                self.content_type.sort_enabled_first(config),
+                self.content_type.sort_updatable_first(config),
+            )
         };
 
         self.content_states.observe(self.content_type.content_folder());
@@ -584,12 +611,41 @@ impl Render for InstanceContentSubpage {
                             }
 
                             let sort_key = this.content_type.sort_key(config);
+                            let updatable_first = this.content_type.sort_updatable_first(config);
                             this.content_type.set_sort_enabled_first(config, enabled_first);
 
                             let content = combined_content_of(&this.content, this.mods_content.as_ref(), cx);
                             let content_list = this.content_list.clone();
                             cx.update_entity(&content_list, |list, cx| {
-                                list.delegate_mut().set_sort_options(sort_key, enabled_first);
+                                list.delegate_mut().set_sort_options(sort_key, enabled_first, updatable_first);
+                                list.delegate_mut().set_content(&content, cx);
+                                cx.notify();
+                            });
+                            cx.notify();
+                        },
+                    ))),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(div().text_sm().child(t::instance::content::updatable_first()))
+                    .child(Switch::new("updatable_first").checked(sort_updatable_first).on_click(cx.listener(
+                        |this, checked, _, cx| {
+                            let config = InterfaceConfig::get_mut(cx);
+                            let updatable_first = *checked;
+
+                            if this.content_type.sort_updatable_first(config) == updatable_first {
+                                return;
+                            }
+
+                            let sort_key = this.content_type.sort_key(config);
+                            let enabled_first = this.content_type.sort_enabled_first(config);
+                            this.content_type.set_sort_updatable_first(config, updatable_first);
+
+                            let content = combined_content_of(&this.content, this.mods_content.as_ref(), cx);
+                            let content_list = this.content_list.clone();
+                            cx.update_entity(&content_list, |list, cx| {
+                                list.delegate_mut().set_sort_options(sort_key, enabled_first, updatable_first);
                                 list.delegate_mut().set_content(&content, cx);
                                 cx.notify();
                             });

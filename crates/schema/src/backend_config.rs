@@ -6,8 +6,9 @@ use uuid::Uuid;
 
 use crate::instance::{
     InstanceJavaRuntimeConfiguration, InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration,
-    InstanceMemoryConfiguration, is_default_java_runtime_configuration, is_default_jvm_binary_configuration,
-    is_default_jvm_flags_configuration, is_default_memory_configuration,
+    InstanceMemoryConfiguration, InstanceSandboxSettings, is_default_java_runtime_configuration,
+    is_default_jvm_binary_configuration, is_default_jvm_flags_configuration, is_default_memory_configuration,
+    is_default_sandbox_settings_value,
 };
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -60,6 +61,22 @@ pub struct BackendConfig {
         deserialize_with = "crate::try_deserialize"
     )]
     pub server_defaults: ServerDefaults,
+    /// When enabled, every instance is sandboxed at launch unless the instance has its own
+    /// sandbox settings (per-instance settings take precedence). Only has an effect when
+    /// sandboxing is available on the platform.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::skip_if_default",
+        deserialize_with = "crate::try_deserialize"
+    )]
+    pub sandbox_all_instances: bool,
+    /// Sandbox settings applied to every sandboxed instance unless that instance overrides them.
+    #[serde(
+        default,
+        skip_serializing_if = "is_default_sandbox_settings_value",
+        deserialize_with = "crate::try_deserialize"
+    )]
+    pub sandbox_defaults: InstanceSandboxSettings,
 }
 
 impl Default for BackendConfig {
@@ -73,6 +90,8 @@ impl Default for BackendConfig {
             jvm_binary: None,
             java_runtime: None,
             server_defaults: ServerDefaults::default(),
+            sandbox_all_instances: false,
+            sandbox_defaults: InstanceSandboxSettings::default(),
         }
     }
 }

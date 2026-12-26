@@ -47,7 +47,7 @@ use ustr::Ustr;
 use uuid::Uuid;
 
 use crate::{
-    account::{BackendAccountInfo, MinecraftLoginInfo},
+    account::{BackendAccountInfo, DEFAULT_OFFLINE_USERNAME, MinecraftLoginInfo, offline_player_uuid},
     curseforge_manual_download::ManualCurseforgeDownloadSession,
     directories::LauncherDirectories,
     id_slab::IdSlab,
@@ -242,6 +242,8 @@ pub fn start(
         content_install_semaphore: Semaphore::new(8),
         servers: Default::default(),
         manual_curseforge_downloads: ManualCurseforgeDownloadSession::default(),
+        automodpack_pending_trust: Mutex::new(FxHashMap::default()),
+        automodpack_syncing: Mutex::new(FxHashSet::default()),
     };
 
     log::debug!("Doing initial backend load");
@@ -333,6 +335,10 @@ pub struct BackendState {
     pub content_install_semaphore: Semaphore,
     pub servers: crate::ServerRegistry,
     pub manual_curseforge_downloads: ManualCurseforgeDownloadSession,
+    /// Syncs waiting on the user to accept or reject an AutoModpack server certificate.
+    pub automodpack_pending_trust: Mutex<FxHashMap<InstanceID, tokio::sync::oneshot::Sender<bool>>>,
+    /// Instances with an AutoModpack sync in flight, so two syncs never write the same folder.
+    pub automodpack_syncing: Mutex<FxHashSet<InstanceID>>,
 }
 
 pub struct CachedMinecraftProfile {
@@ -1764,18 +1770,21 @@ impl BackendState {
             }
         };
 
-        let selected_account = selected_account_with_name.as_ref().map(|v| v.0);
-        let Some((profile, access_token)) = self.login_flow(modal_action, selected_account).await else {
-            if let Some((uuid, username)) = selected_account_with_name {
-                self.send.send_error("Unable to log into Minecraft account, using offline mode...");
-                return Some(MinecraftLoginInfo {
-                    uuid,
-                    username,
-                    access_token: None,
-                });
-            }
+        let Some((selected_account, selected_username)) = selected_account_with_name else {
+            return Some(MinecraftLoginInfo {
+                uuid: offline_player_uuid(DEFAULT_OFFLINE_USERNAME),
+                username: DEFAULT_OFFLINE_USERNAME.into(),
+                access_token: None,
+            });
+        };
 
-            return None;
+        let Some((profile, access_token)) = self.login_flow(modal_action, Some(selected_account)).await else {
+            self.send.send_error("Unable to log into Minecraft account, using offline mode...");
+            return Some(MinecraftLoginInfo {
+                uuid: selected_account,
+                username: selected_username,
+                access_token: None,
+            });
         };
 
         Some(MinecraftLoginInfo {

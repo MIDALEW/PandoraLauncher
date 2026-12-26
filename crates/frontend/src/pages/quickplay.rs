@@ -326,8 +326,7 @@ impl Render for QuickplayPage {
 
         // Everything but the snow holds still while the launcher isn't the focused window
         let active = window.is_window_active();
-        let animate_background =
-            background_enabled && config.background_animated && effect.moves() && active;
+        let animate_background = background_enabled && config.background_animated && effect.moves() && active;
         let animate_skin = skin_animation && active;
 
         let background_time = self.background_clock.tick(animate_background);

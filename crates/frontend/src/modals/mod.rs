@@ -1,4 +1,5 @@
 pub mod accounts;
+pub mod automodpack_fingerprint;
 pub mod change_version;
 pub mod content_label;
 pub mod create_instance;

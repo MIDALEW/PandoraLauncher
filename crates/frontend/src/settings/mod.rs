@@ -17,7 +17,7 @@ use schema::{
     backend_config::{BackendConfig, ProxyConfig, ServerDefaults},
     instance::{
         InstanceJavaRuntimeConfiguration, InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration,
-        InstanceMemoryConfiguration,
+        InstanceMemoryConfiguration, InstanceSandboxSettings,
     },
 };
 
@@ -37,6 +37,7 @@ mod content_labels;
 mod general;
 mod java;
 mod network;
+mod sandboxing;
 mod servers;
 pub(crate) mod theme_colors;
 
@@ -173,6 +174,33 @@ impl SettingsRoot {
         pending.server_defaults = defaults.clone();
 
         self.backend_handle.send(MessageToBackend::SetServerDefaults { defaults });
+
+        self.update_backend_configuration(cx);
+        cx.notify();
+    }
+
+    /// Changes the sandbox defaults applied to instances that don't override them, and saves them.
+    pub fn update_sandbox_defaults(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut InstanceSandboxSettings)) {
+        let Some(current) = self.backend_config().map(|config| config.sandbox_defaults.clone()) else {
+            return;
+        };
+        let mut defaults = current.clone();
+        edit(&mut defaults);
+        if defaults == current {
+            return;
+        }
+
+        self.on_receive_backend_config = if self.temp_backend_config.is_some() {
+            OnReceiveBackendConfig::RequestAgainThenClearTemp
+        } else {
+            OnReceiveBackendConfig::ClearTemp
+        };
+        let pending = self
+            .temp_backend_config
+            .get_or_insert_with(|| self.actual_backend_config.clone().unwrap_or_default());
+        pending.sandbox_defaults = defaults.clone();
+
+        self.backend_handle.send(MessageToBackend::SetGlobalSandboxDefaults { defaults });
 
         self.update_backend_configuration(cx);
         cx.notify();
@@ -985,6 +1013,7 @@ fn create_settings(data: &DataEntities, window: &mut Window, cx: &mut App) -> Se
     Settings {
         pages: vec![
             general::create_page(window, cx),
+            sandboxing::create_page(data.backend_handle.clone()),
             appearance::create_page(data, window, cx),
             content_labels::create_page(data, window, cx),
             java::create_page(),

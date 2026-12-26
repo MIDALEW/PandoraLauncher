@@ -1,5 +1,6 @@
 use std::{
     borrow::Cow,
+    collections::HashMap,
     io::{BufRead, Read},
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
@@ -27,9 +28,10 @@ use schema::{
     auxiliary::AuxiliaryContentMeta,
     content::{ContentInstallReason, ContentSource},
     curseforge::{CurseforgeGetFilesRequest, CurseforgeGetModFilesRequest},
+    instance::InstanceAutomodpackConfig,
     loader::Loader,
     minecraft_profile::{MinecraftProfileResponse, SkinVariant},
-    modrinth::ModrinthLoader,
+    modrinth::{ModrinthLoader, ModrinthVersionFileUpdateResult},
     quickplay::QuickplayPreset,
     version::{LaunchArgument, LaunchArgumentValue},
 };
@@ -59,7 +61,7 @@ use crate::{
             CurseforgeSearchMetadataItem, FabricLoaderManifestMetadataItem, ForgeInstallerMavenMetadataItem,
             MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem, ModrinthChangelogMetadataItem,
             ModrinthProjectMetadataItem, ModrinthProjectVersionsMetadataItem, ModrinthSearchMetadataItem,
-            ModrinthServerSearchMetadataItem, ModrinthV3VersionUpdateMetadataItem, ModrinthVersionUpdateMetadataItem,
+            ModrinthServerSearchMetadataItem, ModrinthV3VersionUpdateMetadataItem, ModrinthVersionsUpdateMetadataItem,
             MojangJavaRuntimeComponentMetadataItem, MojangJavaRuntimesMetadataItem, NeoforgeInstallerMavenMetadataItem,
             VersionUpdateParameters, VersionV3LoaderFields, VersionV3UpdateParameters,
         },
@@ -268,6 +270,118 @@ impl BackendState {
             } => {
                 self.create_instance(&name, &version, loader, icon, group);
             },
+            MessageToBackend::CreateAutomodpackInstance {
+                name,
+                version,
+                loader,
+                loader_version,
+                server_address,
+                modal_action,
+            } => {
+                let endpoint = match crate::automodpack_client::parse_server_address(&server_address) {
+                    Ok(endpoint) => endpoint,
+                    Err(err) => {
+                        modal_action.set_finished_with_error(format!("{err}").into());
+                        return;
+                    },
+                };
+                if loader == Loader::Vanilla || !loader.is_client_loader() {
+                    modal_action.set_finished_with_error("AutoModpack instances need Fabric, Forge or NeoForge".into());
+                    return;
+                }
+                let Some(path) = self.create_instance_configured(&name, &version, loader, None, |configuration| {
+                    configuration.preferred_loader_version = loader_version;
+                    configuration.automodpack = Some(InstanceAutomodpackConfig {
+                        server_address: Some(endpoint.address.clone()),
+                        server_fingerprint: endpoint.pinned_fingerprint.clone(),
+                        trusted: endpoint.pinned_fingerprint.is_some(),
+                        last_sync_generation: 0,
+                    });
+                }) else {
+                    modal_action.set_finished_with_error("Unable to create the instance".into());
+                    return;
+                };
+                let Some(id) = self.load_instance_from_path(&path, true, true) else {
+                    modal_action.set_finished_with_error("Unable to load the new instance".into());
+                    return;
+                };
+
+                // The instance exists to play on this server, so put it in the multiplayer list.
+                let server_dat_path = self
+                    .instance_state
+                    .read()
+                    .instances
+                    .get(id)
+                    .map(|instance| instance.server_dat_path.clone());
+                if let Some(server_dat_path) = server_dat_path {
+                    let port = if endpoint.explicit_port { endpoint.port } else { 25565 };
+                    let address: Arc<str> = if port == 25565 {
+                        endpoint.host.clone()
+                    } else {
+                        format!("{}:{}", endpoint.host, port).into()
+                    };
+                    let server_name: Arc<str> = name.to_string().into();
+                    tokio::task::spawn_blocking(move || {
+                        let servers = [bridge::install::InstallServer {
+                            name: server_name,
+                            address,
+                        }];
+                        if let Err(err) = crate::instance::add_servers_to_dat(&server_dat_path, &servers) {
+                            log::error!("Failed to add AutoModpack server to servers.dat: {err}");
+                        }
+                    });
+                }
+
+                let backend = self.clone();
+                tokio::task::spawn(async move {
+                    match backend.sync_automodpack_instance(id, Some(&modal_action), None).await {
+                        Ok(()) => {
+                            backend.send.send_success("AutoModpack modpack synced");
+                            modal_action.set_finished();
+                        },
+                        Err(err) => modal_action.set_finished_with_error(format!("{err}").into()),
+                    }
+                });
+            },
+            MessageToBackend::ProbeAutomodpackServer { server_address, result } => {
+                tokio::task::spawn(async move {
+                    let _ = result.send(crate::automodpack_client::probe_server(&server_address).await);
+                });
+            },
+            MessageToBackend::AutomodpackSyncInstance { id, modal_action } => {
+                let backend = self.clone();
+                tokio::task::spawn(async move {
+                    match backend.sync_automodpack_instance(id, Some(&modal_action), None).await {
+                        Ok(()) => {
+                            backend.send.send_success("AutoModpack modpack synced");
+                            modal_action.set_finished();
+                        },
+                        Err(err) => modal_action.set_finished_with_error(format!("{err}").into()),
+                    }
+                });
+            },
+            MessageToBackend::AutomodpackTrustFingerprint { id, fingerprint } => {
+                let fingerprint = match crate::automodpack_client::normalize_fingerprint(&fingerprint) {
+                    Ok(fingerprint) => fingerprint,
+                    Err(err) => {
+                        self.send.send_error(format!("{err}"));
+                        return;
+                    },
+                };
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+                    instance.configuration.modify(|configuration| {
+                        if let Some(automodpack) = &mut configuration.automodpack {
+                            automodpack.server_fingerprint = Some(fingerprint);
+                            automodpack.trusted = true;
+                        }
+                    });
+                    self.send.send(instance.create_modify_message());
+                }
+                self.resolve_automodpack_trust(id, true);
+            },
+            MessageToBackend::AutomodpackRejectFingerprint { id } => {
+                self.resolve_automodpack_trust(id, false);
+            },
             MessageToBackend::DeleteInstance { id } => {
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
                     if !instance.is_stopped() {
@@ -362,6 +476,20 @@ impl BackendState {
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
                     instance.configuration.modify(|configuration| {
                         configuration.sandbox = sandbox;
+                    });
+                }
+            },
+            MessageToBackend::SetInstanceSandboxSettings { id, settings } => {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+                    instance.configuration.modify(|configuration| {
+                        configuration.sandbox_settings = Some(settings);
+                    });
+                }
+            },
+            MessageToBackend::SetInstanceSandboxOverrideDefaults { id, override_defaults } => {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+                    instance.configuration.modify(|configuration| {
+                        configuration.sandbox_override_defaults = Some(override_defaults);
                     });
                 }
             },
@@ -495,7 +623,10 @@ impl BackendState {
                 }
 
                 if let Some(id) = id {
-                    self.start_instance_installing_preset(id, quick_play, None, Default::default()).await
+                    let backend = self.clone();
+                    tokio::task::spawn(async move {
+                        backend.start_instance_installing_preset(id, quick_play, None, Default::default()).await;
+                    });
                 }
             },
             MessageToBackend::StartInstance {
@@ -504,8 +635,15 @@ impl BackendState {
                 live_game_output,
                 modal_action,
             } => {
-                self.start_instance_installing_preset(id, quick_play, live_game_output, modal_action)
-                    .await
+                // Launched off the message loop: a launch can wait for the user (an
+                // AutoModpack certificate prompt), and the loop has to keep running to
+                // deliver their answer.
+                let backend = self.clone();
+                tokio::task::spawn(async move {
+                    backend
+                        .start_instance_installing_preset(id, quick_play, live_game_output, modal_action)
+                        .await;
+                });
             },
             MessageToBackend::CreatePresetInstances { legacy_preset, result } => {
                 let backend = self.clone();
@@ -898,6 +1036,72 @@ impl BackendState {
 
                 let meta = self.meta.clone();
 
+                // Modrinth is asked about many files at once: an instance can hold dozens of
+                // mods, and one request per mod (times each release type it falls back through)
+                // runs into Modrinth's rate limit. The answer is a map of the hashes it found
+                // something for, so a missing hash simply means no matching version.
+                let mut modrinth_updates: HashMap<Arc<str>, Result<ModrinthVersionFileUpdateResult, MetaLoadError>> =
+                    HashMap::new();
+                {
+                    let mut groups: HashMap<Arc<[ModrinthLoader]>, Vec<Arc<str>>> = HashMap::new();
+                    {
+                        let sources = self.mod_metadata_manager.read_content_sources();
+                        for summary in content.iter() {
+                            let source = sources.get(&summary.content_summary.hash);
+                            if !matches!(source, ContentSource::ModrinthUnknown | ContentSource::ModrinthProject { .. })
+                            {
+                                continue;
+                            }
+                            // Modpacks are looked up through the v3 endpoint, one at a time
+                            if matches!(summary.content_summary.extra, ContentType::ModrinthModpack { .. }) {
+                                continue;
+                            }
+                            groups
+                                .entry(summary.content_summary.extra.modrinth_loaders_for(loader))
+                                .or_default()
+                                .push(hex::encode(summary.content_summary.hash).into());
+                        }
+                    }
+
+                    for (loaders, mut remaining) in groups {
+                        for &version_types in update_channel.modrinth_version_types_with_fallback() {
+                            if remaining.is_empty() {
+                                break;
+                            }
+
+                            remaining.sort();
+                            let result = meta
+                                .fetch(ModrinthVersionsUpdateMetadataItem {
+                                    hashes: remaining.clone().into(),
+                                    params: VersionUpdateParameters {
+                                        loaders: loaders.clone(),
+                                        game_versions: [version].into(),
+                                        version_types,
+                                    },
+                                })
+                                .await;
+
+                            match result {
+                                Ok(found) => {
+                                    for (sha1, version) in found.iter() {
+                                        modrinth_updates.entry(sha1.clone()).or_insert_with(|| Ok(version.clone()));
+                                    }
+                                    remaining.retain(|sha1| !modrinth_updates.contains_key(sha1));
+                                },
+                                Err(err) => {
+                                    for sha1 in remaining.drain(..) {
+                                        modrinth_updates.insert(sha1, Err(err.clone()));
+                                    }
+                                },
+                            }
+                        }
+
+                        for sha1 in remaining {
+                            modrinth_updates.insert(sha1, Err(MetaLoadError::NonOK(404)));
+                        }
+                    }
+                }
+
                 let mut futures = Vec::new();
 
                 struct UpdateResult {
@@ -913,6 +1117,7 @@ impl BackendState {
                         let semaphore = &semaphore;
                         let meta = &meta;
                         let tracker = &tracker;
+                        let modrinth_updates = &modrinth_updates;
                         futures.push(async move {
                             match source {
                                 ContentSource::Manual => {
@@ -923,42 +1128,33 @@ impl BackendState {
                                     let permit = semaphore.acquire().await.unwrap();
 
                                     let sha1: Arc<str> = hex::encode(summary.content_summary.hash).into();
-                                    let result = async {
+                                    let result = if matches!(summary.content_summary.extra, ContentType::ModrinthModpack { .. }) {
+                                        // Modpacks use the v3 endpoint, which isn't batched
+                                        let mut result = Err(MetaLoadError::NonOK(404));
                                         for &version_types in update_channel.modrinth_version_types_with_fallback().iter() {
-                                            let fetch_result = match &summary.content_summary.extra {
-                                                ContentType::ModrinthModpack { .. } => {
-                                                    meta.fetch(ModrinthV3VersionUpdateMetadataItem {
-                                                        sha1: sha1.clone(),
-                                                        params: VersionV3UpdateParameters {
-                                                            loaders: ["mrpack".into()].into(),
-                                                            loader_fields: VersionV3LoaderFields {
-                                                                mrpack_loaders: [instance_modrinth_loader].into(),
-                                                                game_versions: [version].into(),
-                                                            },
-                                                            version_types,
-                                                        },
-                                                    }).await
+                                            result = meta.fetch(ModrinthV3VersionUpdateMetadataItem {
+                                                sha1: sha1.clone(),
+                                                params: VersionV3UpdateParameters {
+                                                    loaders: ["mrpack".into()].into(),
+                                                    loader_fields: VersionV3LoaderFields {
+                                                        mrpack_loaders: [instance_modrinth_loader].into(),
+                                                        game_versions: [version].into(),
+                                                    },
+                                                    version_types,
                                                 },
-                                                extra => {
-                                                    let loaders = extra.modrinth_loaders_for(loader);
-                                                    meta.fetch(ModrinthVersionUpdateMetadataItem {
-                                                        sha1: sha1.clone(),
-                                                        params: VersionUpdateParameters {
-                                                            loaders,
-                                                            game_versions: [version].into(),
-                                                            version_types,
-                                                        }
-                                                    }).await
-                                                },
-                                            };
-
-                                            if !matches!(fetch_result, Err(MetaLoadError::NonOK(404))) {
-                                                return fetch_result;
+                                            }).await;
+                                            if !matches!(result, Err(MetaLoadError::NonOK(404))) {
+                                                break;
                                             }
                                         }
-
-                                        Err(MetaLoadError::NonOK(404))
-                                    }.await;
+                                        result.map(|version| (*version).clone())
+                                    } else {
+                                        // Everything else was looked up in bulk above
+                                        match modrinth_updates.get(&sha1) {
+                                            Some(result) => result.clone(),
+                                            None => Err(MetaLoadError::NonOK(404)),
+                                        }
+                                    };
 
                                     drop(permit);
 
@@ -1978,6 +2174,16 @@ impl BackendState {
 
                 self.update_http_clients().await;
             },
+            MessageToBackend::SetGlobalSandboxing { sandbox_all_instances } => {
+                self.config.lock().modify(|backend_config| {
+                    backend_config.sandbox_all_instances = sandbox_all_instances;
+                });
+            },
+            MessageToBackend::SetGlobalSandboxDefaults { defaults } => {
+                self.config.lock().modify(|backend_config| {
+                    backend_config.sandbox_defaults = defaults;
+                });
+            },
             MessageToBackend::SetProxyPassword { password } => {
                 match self.secret_storage.get_or_init(PlatformSecretStorage::new).await {
                     Ok(storage) => {
@@ -2671,9 +2877,26 @@ impl BackendState {
         if modal_action.get_finished_at().is_some() || modal_action.has_requested_cancel() {
             return;
         }
+
+        if configuration
+            .automodpack
+            .as_ref()
+            .and_then(|automodpack| automodpack.server_address.as_ref())
+            .is_some()
+            && let Err(err) = self.sync_automodpack_instance(id, Some(&modal_action), Some(&login_info)).await
+        {
+            if !matches!(err, crate::automodpack_client::AutomodpackError::Cancelled) {
+                log::error!("AutoModpack sync failed: {err}");
+                self.send.send_error(format!("AutoModpack sync failed: {err}"));
+                modal_action.set_finished_with_error(format!("AutoModpack sync failed: {err}").into());
+            }
+            return;
+        }
+
         modal_action.clear_trackers();
 
         let launch_tracker = modal_action.push_tracker("Launching".into());
+        let sandbox_all_instances = self.config.lock().get().sandbox_all_instances;
         let result = self
             .launcher
             .launch(
@@ -2685,6 +2908,7 @@ impl BackendState {
                 live_game_output.is_some(),
                 &launch_tracker,
                 &modal_action,
+                sandbox_all_instances,
             )
             .await;
 
@@ -2737,6 +2961,7 @@ impl BackendState {
         }
 
         let backend = self.clone();
+        let modal_action = modal_action.clone();
         tokio::task::spawn(async move {
             if backend.install_pending_preset(id, &modal_action).await {
                 backend.start_instance(id, quick_play, live_game_output, modal_action).await;

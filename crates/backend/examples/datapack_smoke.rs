@@ -127,6 +127,7 @@ fn main() {
                 target: InstallTarget::Instance(id),
                 loader: Loader::Fabric,
                 minecraft_version: version.as_str().into(),
+                servers: [].into(),
                 files: [ContentInstallFile {
                     replace_old: None,
                     path: ContentInstallPath::Automatic,

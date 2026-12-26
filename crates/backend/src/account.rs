@@ -3,9 +3,21 @@ use std::sync::Arc;
 use auth::models::MinecraftAccessToken;
 use bridge::{account::Account, message::MessageToFrontend};
 use indexmap::IndexMap;
+use md5::{Digest, Md5};
 use schema::{minecraft_profile::MinecraftProfileResponse, unique_bytes::UniqueBytes};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+/// The username used to launch or download the game when no account has been selected,
+/// so Microsoft authentication is never required just to use the launcher offline.
+pub const DEFAULT_OFFLINE_USERNAME: &str = "Player";
+
+/// The UUID an offline-mode server gives a player, which is Java's `UUID.nameUUIDFromBytes` of
+/// `OfflinePlayer:<name>`.
+pub fn offline_player_uuid(name: &str) -> Uuid {
+    let digest: [u8; 16] = Md5::digest(format!("OfflinePlayer:{name}").as_bytes()).into();
+    uuid::Builder::from_md5_bytes(digest).into_uuid()
+}
 
 pub struct MinecraftLoginInfo {
     pub uuid: Uuid,

@@ -1,15 +1,16 @@
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::{CStr, OsStr, OsString},
     io::{Error, ErrorKind},
     os::fd::{AsRawFd, FromRawFd, RawFd},
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use libseccomp::{ScmpAction, ScmpArgCompare, ScmpCompareOp, ScmpFilterContext, ScmpSyscall};
-use once_cell::sync::Lazy;
+use once_cell::sync::{Lazy, OnceCell};
 use rustc_hash::FxHashSet;
 
-use crate::{PandoraArg, PandoraChild, PandoraCommand, PandoraSandbox, spawner::SpawnContext, unix::unix_helpers::cvt};
+use command::{PandoraArg, PandoraChild, PandoraCommand, cvt};
 
 const DEV_BINDS: &[&str] = &[
     // Graphics
@@ -192,24 +193,19 @@ fn get_card_names() -> Vec<OsString> {
     card_names
 }
 
-pub fn spawn(
-    mut command: PandoraCommand,
-    sandbox: PandoraSandbox,
-    context: &mut SpawnContext,
-) -> std::io::Result<PandoraChild> {
-    let resolved_executable = if command.executable.0.as_encoded_bytes().contains(&b'/') {
-        let path = Path::new(&command.executable.0);
-        let Ok(path) = path.canonicalize() else {
-            return Err(Error::new(ErrorKind::NotFound, "executable file doesn't exist"));
-        };
-        path
-    } else if let Some(path) = crate::path_cache::get_command_path(&command.executable.0) {
-        path.to_path_buf()
-    } else {
-        return Err(Error::new(ErrorKind::NotFound, "unable to resolve executable"));
-    };
+pub async fn spawn(command: PandoraCommand, sandbox: crate::PandoraSandbox) -> std::io::Result<PandoraChild> {
+    // Preparation is blocking (path resolution, seccomp filter, dbus proxy setup), so run it
+    // off the tokio thread, then delegate the actual fork+exec to command::PandoraCommand::spawn.
+    let command = tokio::task::spawn_blocking(move || prepare(command, &sandbox))
+        .await
+        .map_err(|e| Error::new(ErrorKind::Other, e.to_string()))??;
+    command::PandoraCommand::spawn(command).await
+}
 
-    let Some(bwrap) = crate::path_cache::get_command_path(OsStr::new("bwrap")) else {
+fn prepare(mut command: PandoraCommand, sandbox: &crate::PandoraSandbox) -> std::io::Result<PandoraCommand> {
+    let resolved_executable = command.resolve_executable_path()?;
+
+    let Some(bwrap) = command::get_command_path("bwrap") else {
         return Err(Error::new(ErrorKind::NotFound, "unable to find 'bwrap'"));
     };
 
@@ -256,8 +252,12 @@ pub fn spawn(
         }
     }
 
-    for file_ro in SYSTEM_FILES_RO {
-        builder.bind_if_exists(BindType::ReadOnly, Path::new(*file_ro));
+    // Bind the broad system files Minecraft and launch wrappers need. In default-deny mode this
+    // can be switched off so only explicit allows remain.
+    if sandbox.include_system_paths {
+        for file_ro in SYSTEM_FILES_RO {
+            builder.bind_if_exists(BindType::ReadOnly, Path::new(*file_ro));
+        }
     }
 
     // Bind graphics card devices
@@ -284,10 +284,12 @@ pub fn spawn(
         }
     }
 
-    // Bind everything in $PATH
-    if let Some(path) = std::env::var_os("PATH") {
-        for path in std::env::split_paths(&path) {
-            builder.bind_if_exists(BindType::ReadOnly, &path);
+    // Bind everything in $PATH so launch wrappers such as gamemoderun and MangoHud resolve.
+    if sandbox.include_system_paths {
+        if let Some(path) = std::env::var_os("PATH") {
+            for path in std::env::split_paths(&path) {
+                builder.bind_if_exists(BindType::ReadOnly, &path);
+            }
         }
     }
 
@@ -352,11 +354,21 @@ pub fn spawn(
 
     builder.bind_if_exists(BindType::ReadOnly, &resolved_executable);
 
-    for path in sandbox.allow_read {
-        builder.bind_if_exists(BindType::ReadOnly, &path);
+    // Apply explicit allows, filtered through the path rules (default hard blocks take priority).
+    // A path with no matching rule keeps its explicit allow; only matching rules can deny it.
+    let mut allow_read = sandbox.allow_read.clone();
+    let mut allow_write = sandbox.allow_write.clone();
+    sandbox.apply_grants(&mut allow_read, &mut allow_write);
+    let path_rules = sandbox.path_rules();
+    for path in &allow_read {
+        if !path_rules.has_match(path) || path_rules.permission(path).allows_read() {
+            builder.bind_if_exists(BindType::ReadOnly, path);
+        }
     }
-    for path in sandbox.allow_write {
-        builder.bind_if_exists(BindType::ReadWrite, &path);
+    for path in &allow_write {
+        if !path_rules.has_match(path) || path_rules.permission(path).allows_write() {
+            builder.bind_if_exists(BindType::ReadWrite, path);
+        }
     }
 
     // Create sandboxed xdg home directories
@@ -379,13 +391,7 @@ pub fn spawn(
     builder.push_os_string(format!("{}", seccomp_fd.as_raw_fd()).into());
     command.pass_fds.push(seccomp_fd);
 
-    let dbus_proxy = if let Some(dbus_proxy) = &context.dbus_proxy {
-        dbus_proxy
-    } else {
-        let dbus_proxy = start_dbus_proxy(&sandbox.sandbox_dir, context)?;
-        context.dbus_proxy = Some(dbus_proxy);
-        context.dbus_proxy.as_ref().unwrap()
-    };
+    let dbus_proxy = get_dbus_proxy(&sandbox.sandbox_dir)?;
 
     if let Some(session_bus_proxy) = &dbus_proxy.session_bus_proxy {
         builder.push_str("--bind");
@@ -406,20 +412,26 @@ pub fn spawn(
     }
 
     command.args.splice(0..0, builder.command);
-    crate::unix::unix_spawn::spawn(command, context)
+    Ok(command)
 }
 
 pub struct DbusProxy {
     session_bus_proxy: Option<PathBuf>,
 }
 
-fn start_dbus_proxy(sandbox_dir: &Path, context: &mut SpawnContext) -> std::io::Result<DbusProxy> {
+static DBUS_PROXY: OnceCell<DbusProxy> = OnceCell::new();
+
+fn get_dbus_proxy(sandbox_dir: &Path) -> std::io::Result<&'static DbusProxy> {
+    DBUS_PROXY.get_or_try_init(|| start_dbus_proxy(sandbox_dir))
+}
+
+fn start_dbus_proxy(sandbox_dir: &Path) -> std::io::Result<DbusProxy> {
     let Some(session_bus_address) = std::env::var_os("DBUS_SESSION_BUS_ADDRESS") else {
         return Ok(DbusProxy {
             session_bus_proxy: None,
         });
     };
-    let Some(proxy_executable) = crate::path_cache::get_command_path(OsStr::new("xdg-dbus-proxy")) else {
+    let Some(proxy_executable) = command::get_command_path("xdg-dbus-proxy") else {
         return Err(Error::new(ErrorKind::NotFound, "unable to find 'xdg-dbus-proxy'"));
     };
 
@@ -428,20 +440,21 @@ fn start_dbus_proxy(sandbox_dir: &Path, context: &mut SpawnContext) -> std::io::
 
     let session_bus_proxy = proxy_path.join("session.sock");
 
-    let mut command = PandoraCommand::new(proxy_executable.as_os_str().to_os_string());
-    command.arg(session_bus_address);
-    command.arg(session_bus_proxy.clone().into_os_string());
-    command.arg("--filter");
-    command.arg("--talk=com.feralinteractive.GameMode");
-    command.arg("--call=com.feralinteractive.GameMode=/com/feralinteractive/GameMode");
-    command.arg("--talk=org.kde.StatusNotifierWatcher");
-    command.arg("--call=org.kde.StatusNotifierWatcher=/StatusNotifierWatcher");
-    command.arg("--talk=org.freedesktop.Notifications");
-    command.arg("--call=org.freedesktop.Notifications=/org/freedesktop/Notifications");
-    command.arg("--talk=org.freedesktop.portal.*");
-    command.arg("--talk=org.mpris.MediaPlayer2.*");
-
-    _ = crate::unix::unix_spawn::spawn(command, context)?;
+    // Spawn xdg-dbus-proxy detached; it lives for the duration of the launcher session.
+    let _child = Command::new(proxy_executable.as_os_str())
+        .arg(&session_bus_address)
+        .arg(&session_bus_proxy)
+        .arg("--filter")
+        .arg("--talk=com.feralinteractive.GameMode")
+        .arg("--call=com.feralinteractive.GameMode=/com/feralinteractive/GameMode")
+        .arg("--talk=org.kde.StatusNotifierWatcher")
+        .arg("--call=org.kde.StatusNotifierWatcher=/StatusNotifierWatcher")
+        .arg("--talk=org.freedesktop.Notifications")
+        .arg("--call=org.freedesktop.Notifications=/org/freedesktop/Notifications")
+        .arg("--talk=org.freedesktop.portal.*")
+        .arg("--talk=org.mpris.MediaPlayer2.*")
+        .spawn()
+        .map_err(|e| Error::new(ErrorKind::Other, format!("failed to spawn xdg-dbus-proxy: {e}")))?;
 
     Ok(DbusProxy {
         session_bus_proxy: Some(session_bus_proxy),
@@ -911,7 +924,7 @@ fn create_seccomp_filter() -> std::io::Result<std::os::fd::OwnedFd> {
 
     unsafe {
         let fd = cvt(libc::memfd_create(
-            c"default-seccomp-bpf".as_ptr(),
+            CStr::from_bytes_with_nul(b"default-seccomp-bpf\0").unwrap().as_ptr(),
             libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
         ))? as RawFd;
         if filter.export_bpf(std::os::fd::BorrowedFd::borrow_raw(fd)).is_err() {

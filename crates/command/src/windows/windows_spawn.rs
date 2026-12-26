@@ -32,7 +32,7 @@ pub fn spawn(command: PandoraCommand, context: &mut SpawnContext) -> std::io::Re
     spawn_with_attributes(command, context, None)
 }
 
-pub(crate) fn spawn_with_attributes(
+pub fn spawn_with_attributes(
     mut command: PandoraCommand,
     context: &mut SpawnContext,
     attributes: Option<LPPROC_THREAD_ATTRIBUTE_LIST>,

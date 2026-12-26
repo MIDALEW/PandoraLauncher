@@ -7,6 +7,9 @@ pub use backend::*;
 
 mod account;
 mod arcfactory;
+pub mod automodpack_client;
+pub mod automodpack_login;
+mod automodpack_state;
 mod backend_filesystem;
 mod backend_handler;
 mod content_links;
@@ -18,6 +21,7 @@ mod duplicate;
 mod export;
 mod fs;
 mod generate_metadata;
+pub mod holepunch;
 mod id_slab;
 mod install_content;
 mod instance;

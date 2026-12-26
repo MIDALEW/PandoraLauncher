@@ -4,7 +4,6 @@ use std::{
     ffi::{OsStr, OsString},
     io::{Error, ErrorKind, PipeReader, PipeWriter},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 #[cfg(target_os = "macos")]
@@ -13,9 +12,9 @@ use crate::{process::PandoraProcess, spawner::SpawnType};
 
 #[derive(Debug)]
 pub struct PandoraCommand {
-    pub(crate) executable: PandoraArg,
-    pub(crate) args: Vec<PandoraArg>,
-    pub(crate) inherit_env: Option<fn(&OsStr) -> bool>,
+    pub executable: PandoraArg,
+    pub args: Vec<PandoraArg>,
+    pub inherit_env: Option<fn(&OsStr) -> bool>,
     pub(crate) env: BTreeMap<PandoraArg, PandoraArg>,
     pub(crate) current_dir: Option<PathBuf>,
     pub(crate) stdin: PandoraStdioWriteMode,
@@ -24,11 +23,11 @@ pub struct PandoraCommand {
     #[cfg(windows)]
     pub(crate) force_feedback: bool,
     #[cfg(unix)]
-    pub(crate) pass_fds: Vec<std::os::fd::OwnedFd>,
+    pub pass_fds: Vec<std::os::fd::OwnedFd>,
     #[cfg(target_os = "macos")]
-    pub(crate) sandbox_profile: Option<std::ffi::CString>,
+    pub sandbox_profile: Option<std::ffi::CString>,
     #[cfg(target_os = "macos")]
-    pub(crate) sandbox_params: Option<RawStringVec>,
+    pub sandbox_params: Option<RawStringVec>,
 }
 
 impl PandoraCommand {
@@ -99,14 +98,7 @@ impl PandoraCommand {
             .map(|child| child.process)
     }
 
-    pub async fn spawn_sandboxed(self, sandbox: PandoraSandbox) -> std::io::Result<PandoraChild> {
-        crate::spawner::spawn(self, SpawnType::Sandboxed(sandbox))
-            .await
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "spawning thread has shutdown"))
-            .flatten()
-    }
-
-    pub(crate) fn resolve_executable_path(&self) -> std::io::Result<PathBuf> {
+    pub fn resolve_executable_path(&self) -> std::io::Result<PathBuf> {
         let path = Path::new(&self.executable.0);
         let path = if path.components().count() > 1 {
             let Ok(path) = path.canonicalize() else {
@@ -133,7 +125,7 @@ impl PandoraCommand {
         Ok(path)
     }
 
-    pub(crate) fn take_final_env(&mut self) -> BTreeMap<PandoraArg, PandoraArg> {
+    pub fn take_final_env(&mut self) -> BTreeMap<PandoraArg, PandoraArg> {
         if let Some(inherit_env) = self.inherit_env {
             for (k, v) in std::env::vars_os() {
                 let k: PandoraArg = k.into();
@@ -175,7 +167,7 @@ pub enum PandoraStdioWriteMode {
 }
 
 #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
-pub struct PandoraArg(pub(crate) Cow<'static, OsStr>);
+pub struct PandoraArg(pub Cow<'static, OsStr>);
 
 impl From<&'static str> for PandoraArg {
     fn from(value: &'static str) -> Self {
@@ -205,25 +197,6 @@ impl From<PathBuf> for PandoraArg {
     fn from(value: PathBuf) -> Self {
         PandoraArg(Cow::Owned(value.into_os_string()))
     }
-}
-
-pub struct PandoraSandbox {
-    pub allow_read: Vec<Arc<Path>>,
-    pub allow_write: Vec<Arc<Path>>,
-    pub is_jvm: bool,
-
-    pub grant_network_access: bool,
-
-    #[cfg(target_os = "linux")]
-    pub sandbox_dir: Arc<Path>,
-    #[cfg(windows)]
-    pub name: Arc<OsStr>,
-    #[cfg(windows)]
-    pub description: Arc<OsStr>,
-    #[cfg(windows)]
-    pub self_elevate_for_acl_arg: Option<PandoraArg>,
-    #[cfg(windows)]
-    pub grant_winsta_writeattributes: bool,
 }
 
 #[derive(Debug)]

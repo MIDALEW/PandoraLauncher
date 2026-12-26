@@ -145,6 +145,13 @@ pub async fn check_for_updates(http_client: reqwest::Client, send: FrontendHandl
     }
 
     let Some(manifest_bytes) = manifest_bytes else {
+        // A release without the manifest is a normal state (its assets may still be
+        // publishing, or it was published without them), so a 404 isn't an error worth
+        // interrupting anyone over. Anything else is a problem with the repository.
+        if last_status == Some(StatusCode::NOT_FOUND) {
+            log::info!("No update manifest in the latest release");
+            return;
+        }
         log::error!("Unable to fetch update manifest: {:?}", last_status);
         report_error(format!(
             "Unable to fetch Pandora update manifest, non-200 status code: {}",

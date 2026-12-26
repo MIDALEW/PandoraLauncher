@@ -8,13 +8,18 @@ use std::{
 use once_cell::sync::Lazy;
 use rustc_hash::FxHashSet;
 
-use crate::{PandoraChild, PandoraCommand, PandoraSandbox, spawner::SpawnContext, unix::unix_helpers::RawStringVec};
+use command::{PandoraChild, PandoraCommand, RawStringVec};
 
-pub fn spawn(
-    mut command: PandoraCommand,
-    sandbox: PandoraSandbox,
-    context: &mut SpawnContext,
-) -> std::io::Result<PandoraChild> {
+use crate::PandoraSandbox;
+
+pub async fn spawn(mut command: PandoraCommand, sandbox: PandoraSandbox) -> std::io::Result<PandoraChild> {
+    let command = tokio::task::spawn_blocking(move || prepare(command, &sandbox))
+        .await
+        .map_err(|e| Error::new(ErrorKind::Other, e.to_string()))??;
+    command::PandoraCommand::spawn(command).await
+}
+
+fn prepare(mut command: PandoraCommand, sandbox: &PandoraSandbox) -> std::io::Result<PandoraCommand> {
     let mut profile = OsString::from(BASE_PROFILE);
 
     let resolved_executable = command.resolve_executable_path()?;
@@ -48,11 +53,11 @@ pub fn spawn(
         }
     };
 
-    for read in sandbox.allow_read {
-        allow_read(&mut profile, &read);
+    for read in &sandbox.allow_read {
+        allow_read(&mut profile, read);
     }
-    for write in sandbox.allow_write {
-        allow_write(&mut profile, &write);
+    for write in &sandbox.allow_write {
+        allow_write(&mut profile, write);
     }
 
     profile.push(PROTECT);
@@ -68,7 +73,7 @@ pub fn spawn(
     command.inherit_env = Some(should_pass_env_var);
     command.sandbox_profile = Some(CString::new(profile.into_vec()).unwrap());
     command.sandbox_params = Some(sandbox_params);
-    crate::unix::unix_spawn::spawn(command, context)
+    Ok(command)
 }
 
 fn confstr(name: libc::c_int) -> Option<Vec<u8>> {
@@ -222,6 +227,7 @@ static BASE_PROFILE: &'static str = r#"
   ; Audio
   (global-name "com.apple.audio.AudioComponentPrefs")
   (global-name "com.apple.audio.AudioComponentRegistrar")
+  (global-name "com.apple.audio.AudioSession")
   (global-name "com.apple.audio.AudioSession")
   (global-name "com.apple.audio.audiohald")
   (global-name "com.apple.audio.coreaudiod")

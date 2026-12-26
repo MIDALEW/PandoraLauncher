@@ -1,5 +1,6 @@
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
+    path::Path,
     rc::Rc,
     sync::{
         Arc,
@@ -109,6 +110,7 @@ pub struct ContentListDelegate {
     data: DataEntities,
     sort_key: InstanceContentSortKey,
     enabled_first: bool,
+    updatable_first: bool,
     loading: bool,
     content: Vec<InstanceContentSummary>,
     global_labels: Vec<GlobalContentLabel>,
@@ -135,6 +137,7 @@ impl ContentListDelegate {
         for_version: Ustr,
         sort_key: InstanceContentSortKey,
         enabled_first: bool,
+        updatable_first: bool,
         updating: Arc<Mutex<FxHashSet<u64>>>,
     ) -> Self {
         Self {
@@ -146,6 +149,7 @@ impl ContentListDelegate {
             data: data.clone(),
             sort_key,
             enabled_first,
+            updatable_first,
             loading: true,
             content: Vec::new(),
             global_labels: Vec::new(),
@@ -163,9 +167,10 @@ impl ContentListDelegate {
         }
     }
 
-    pub fn set_sort_options(&mut self, sort_key: InstanceContentSortKey, enabled_first: bool) {
+    pub fn set_sort_options(&mut self, sort_key: InstanceContentSortKey, enabled_first: bool, updatable_first: bool) {
         self.sort_key = sort_key;
         self.enabled_first = enabled_first;
+        self.updatable_first = updatable_first;
     }
 
     /// How this list's rows are laid out. Read from the config on every render rather than kept
@@ -579,17 +584,23 @@ impl ContentListDelegate {
                 PandoraIcon::ArrowRight
             };
 
-            Button::new(("expand", element_id)).icon(expand_icon).compact().small().info().on_click({
-                let expanded = self.expanded.clone();
-                move |_, _, _| {
+            Button::new(("expand", element_id))
+                .icon(expand_icon)
+                .compact()
+                .small()
+                .info()
+                .on_click(cx.listener(move |list, _, _, cx| {
+                    let expanded = list.delegate().expanded.clone();
                     let value = expanded.load(Ordering::Relaxed);
                     if value == expand_index {
                         expanded.store(0, Ordering::Relaxed);
                     } else {
                         expanded.store(expand_index, Ordering::Relaxed);
                     }
-                }
-            })
+                    // The row count changes with the expansion, so the virtual list has to
+                    // rebuild its row cache instead of keeping the collapsed count.
+                    cx.notify();
+                }))
         });
 
         let controls = if compact {
@@ -1221,7 +1232,21 @@ impl ContentListDelegate {
 
         let mut items = Vec::with_capacity(new_content.len());
 
+        // A modpack's children are real files in the game folder, so they are also scanned as
+        // top-level entries. Keep only the nested copy so each mod appears once.
+        let modpack_children: Vec<Arc<str>> = new_content
+            .iter()
+            .filter_map(|modification| modification.content_summary.extra.modpack_files())
+            .flat_map(|files| files.iter())
+            .map(|file| Arc::<str>::from(file.path.as_str()))
+            .collect();
+
         for modification in new_content.iter() {
+            if !modification.content_summary.extra.is_modpack()
+                && modpack_children.iter().any(|child| path_is_modpack_child(&modification.path, child))
+            {
+                continue;
+            }
             let mut inner_children = Vec::new();
 
             let extra = &modification.content_summary.extra;
@@ -1386,6 +1411,9 @@ impl ContentListDelegate {
         }
 
         let enabled_first = self.enabled_first;
+        let updatable_first = self.updatable_first;
+        let for_loader = self.for_loader;
+        let for_version = self.for_version;
         let sort_key = self.sort_key;
 
         items.sort_by(|a, b| {
@@ -1396,6 +1424,14 @@ impl ContentListDelegate {
 
             if enabled_first && a.modification.enabled != b.modification.enabled {
                 return b.modification.enabled.cmp(&a.modification.enabled);
+            }
+
+            if updatable_first {
+                let a_updatable = a.modification.update.can_update(for_loader, for_version.as_str());
+                let b_updatable = b.modification.update.can_update(for_loader, for_version.as_str());
+                if a_updatable != b_updatable {
+                    return b_updatable.cmp(&a_updatable);
+                }
             }
 
             let ordering = sort_key.compare(&a.modification, &b.modification);
@@ -1633,6 +1669,14 @@ fn defer_open_project_page(
 
 fn display_filename(filename: &str) -> &str {
     filename.strip_suffix(".disabled").unwrap_or(filename)
+}
+
+/// Whether a scanned file is one of a modpack's children, allowing for the `.disabled` rename
+/// the enable toggle applies.
+fn path_is_modpack_child(path: &Path, child: &str) -> bool {
+    let path = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let child = child.replace('\\', "/").to_ascii_lowercase();
+    path == child || path.ends_with(&format!("/{child}")) || path.ends_with(&format!("/{child}.disabled"))
 }
 
 /// Whether the search matches the item's category, by its id or the name it's shown as.

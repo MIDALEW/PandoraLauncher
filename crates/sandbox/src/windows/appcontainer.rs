@@ -1,11 +1,13 @@
 use std::{
     ffi::OsString,
     io::{Error, ErrorKind},
+    mem::size_of,
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::Path,
 };
 
-use rustc_hash::FxHashSet;
+use log::{error, info};
+use scopeguard::defer;
 use windows::{
     Win32::{
         Foundation::{
@@ -17,10 +19,10 @@ use windows::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW,
                 GetSecurityInfo, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, SE_WINDOW_OBJECT, SetEntriesInAclW,
-                SetNamedSecurityInfoW, SetSecurityInfo, TRUSTEE_IS_GROUP, TRUSTEE_IS_SID,
+                SetNamedSecurityInfoW, SetSecurityDescriptorDacl, TRUSTEE_IS_GROUP, TRUSTEE_IS_SID,
             },
-            CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, DeriveCapabilitySidsFromName,
-            FreeSid, GetAce, InitializeSecurityDescriptor,
+            CONTAINER_INHERIT_ACE, CreateWellKnownSid, DeriveCapabilitySidsFromName, FreeSid, GetAce,
+            InitializeSecurityDescriptor,
             Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName},
             NO_INHERITANCE, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
             SetFileSecurityW, SetSecurityDescriptorDacl, WELL_KNOWN_SID_TYPE, WinCapabilityInternetClientServerSid,
@@ -42,15 +44,20 @@ use windows::{
     core::{HRESULT, PCWSTR, PWSTR},
 };
 
-use crate::{PandoraChild, PandoraCommand, PandoraSandbox, spawner::SpawnContext, windows::windows_spawn};
+use command::{PandoraArg, PandoraChild, PandoraCommand, SpawnContext, spawn_with_attributes};
 
-pub fn spawn(
-    command: PandoraCommand,
-    sandbox: PandoraSandbox,
-    context: &mut SpawnContext,
-) -> std::io::Result<PandoraChild> {
-    let app_container_sid = create_app_container(&sandbox)?;
-    scopeguard::defer! {
+use crate::PandoraSandbox;
+
+pub async fn spawn(command: PandoraCommand, sandbox: PandoraSandbox) -> std::io::Result<PandoraChild> {
+    tokio::task::spawn_blocking(move || prepare(command, &sandbox))
+        .await
+        .map_err(|e| Error::new(ErrorKind::Other, e.to_string()))??
+}
+
+fn prepare(mut command: PandoraCommand, sandbox: &PandoraSandbox) -> std::io::Result<PandoraChild> {
+    let mut context = SpawnContext::default();
+    let app_container_sid = create_app_container(sandbox)?;
+    defer! {
         unsafe { FreeSid(app_container_sid) };
     }
 
@@ -84,10 +91,6 @@ pub fn spawn(
         .collect::<Vec<_>>();
 
     let winsta_sids = if sandbox.grant_winsta_writeattributes {
-        // Ideally we could just add the appcontainer's sid to winsta0 directly,
-        // but for some reason this triggers a bug in chrome.
-        // See https://github.com/Moulberry/PandoraLauncher/issues/415
-
         let mut group_sids = std::ptr::null_mut();
         let mut group_sid_count = 0;
         let mut capability_sids = std::ptr::null_mut();
@@ -103,13 +106,13 @@ pub fn spawn(
         };
 
         if capability_sid_count == 0 {
-            log::error!("DeriveCapabilitySidsFromName returned 0 for capabilitysidcount");
+            error!("DeriveCapabilitySidsFromName returned 0 for capabilitysidcount");
         } else if capability_sids.is_null() {
-            log::error!("DeriveCapabilitySidsFromName returned null for capability_sids");
+            error!("DeriveCapabilitySidsFromName returned null for capability_sids");
         } else {
             let derived_sid = unsafe { capability_sids.read() };
             if let Err(err) = add_writeattributes_to_winsta(&derived_sid) {
-                log::error!("Unable to set WINSTA_WRITEATTRIBUTES: {err}");
+                error!("Unable to set WINSTA_WRITEATTRIBUTES: {err}");
             } else {
                 capabilities.push(SID_AND_ATTRIBUTES {
                     Sid: derived_sid,
@@ -122,8 +125,7 @@ pub fn spawn(
         None
     };
 
-    scopeguard::defer! {
-        // https://github.com/microsoft/Windows-universal-samples/blob/082195895276903b6630d5cb4d03c9d365ec210c/Samples/CustomCapability/Service/Server/RpcServer.cpp#L33
+    defer! {
         if let Some((group_sids, group_sid_count, capability_sids, capability_sid_count)) = winsta_sids {
             if !group_sids.is_null() {
                 for i in 0..group_sid_count {
@@ -159,32 +161,32 @@ pub fn spawn(
         )?
     };
 
-    scopeguard::defer! {
+    defer! {
         unsafe { DeleteProcThreadAttributeList(lpproc_thread_attribute_list) };
     }
 
-    let mut readable = FxHashSet::default();
-    let mut parents_to_add = FxHashSet::default();
-    for allow_read in sandbox.allow_read {
+    let mut readable = rustc_hash::FxHashSet::default();
+    let mut parents_to_add = rustc_hash::FxHashSet::default();
+    for allow_read in &sandbox.allow_read {
         readable.insert(allow_read.clone());
         if let Some(parent) = allow_read.parent() {
             parents_to_add.insert(parent.to_path_buf());
         }
-        if let Err(err) = add_to_acl(&app_container_sid, &allow_read, PermissionType::Read) {
-            log::error!("Unable to allow reading from path {allow_read:?} due to error: {err}");
+        if let Err(err) = add_to_acl(&app_container_sid, allow_read, PermissionType::Read) {
+            error!("Unable to allow reading from path {allow_read:?} due to error: {err}");
         }
     }
-    for allow_write in sandbox.allow_write {
+    for allow_write in &sandbox.allow_write {
         readable.insert(allow_write.clone());
         if let Some(parent) = allow_write.parent() {
             parents_to_add.insert(parent.to_path_buf());
         }
-        if let Err(err) = add_to_acl(&app_container_sid, &allow_write, PermissionType::Write) {
-            log::error!("Unable to allow writing to path {allow_write:?} due to error: {err}");
+        if let Err(err) = add_to_acl(&app_container_sid, allow_write, PermissionType::Write) {
+            error!("Unable to allow writing to path {allow_write:?} due to error: {err}");
         }
     }
 
-    let mut parents = FxHashSet::default();
+    let mut parents = rustc_hash::FxHashSet::default();
     loop {
         let taken = std::mem::take(&mut parents_to_add);
         if taken.is_empty() {
@@ -207,10 +209,10 @@ pub fn spawn(
         if let Err(err) = add_to_acl(&app_container_sid, path, PermissionType::TraverseNoInherit) {
             let raw_access_denied = err.raw_os_error().unwrap_or(0) == HRESULT::from_win32(ERROR_ACCESS_DENIED.0).0;
             if err.kind() == ErrorKind::PermissionDenied || raw_access_denied {
-                log::warn!("Lacking permission to allow traversal of {path:?}... will need to elevate");
+                error!("Lacking permission to allow traversal of {path:?}... will need to elevate");
                 return true;
             }
-            log::error!("Unable to allow traversal of path {path:?} due to error: {err}");
+            error!("Unable to allow traversal of path {path:?} due to error: {err}");
         }
         false
     });
@@ -228,24 +230,24 @@ pub fn spawn(
         assert!(!stringsid.is_null());
         let app_container_osstring = OsString::from_wide(unsafe { stringsid.as_wide() });
 
-        let mut command = PandoraCommand::new(std::env::current_exe()?);
-        command.arg(self_elevate_for_acl_arg);
-        command.arg(app_container_osstring);
+        let mut elevated_command = command::PandoraCommand::new(std::env::current_exe()?);
+        elevated_command.arg(self_elevate_for_acl_arg);
+        elevated_command.arg(app_container_osstring);
 
         for path in parents {
-            command.arg(path);
+            elevated_command.arg(path);
         }
 
-        log::info!("Spawning elevated self to modify acl");
-        let elevated = crate::windows::runas::spawn(command, context)?;
+        info!("Spawning elevated self to modify acl");
+        let elevated = spawn_with_attributes(elevated_command, &mut context, None)?;
         let elevated_status = elevated.process.wait()?;
-        log::info!("Done spawning elevated self to modify acl: {elevated_status}");
+        info!("Done spawning elevated self to modify acl: {elevated_status}");
     }
 
     let resolved_executable = command.resolve_executable_path()?;
     _ = add_to_acl(&app_container_sid, &resolved_executable, PermissionType::Read);
 
-    windows_spawn::spawn_with_attributes(command, context, Some(lpproc_thread_attribute_list))
+    spawn_with_attributes(command, &mut context, Some(lpproc_thread_attribute_list))
 }
 
 struct OwnedCapability {
@@ -316,7 +318,7 @@ fn add_writeattributes_to_winsta(app_container: &PSID) -> std::io::Result<()> {
 
     let mut ea = EXPLICIT_ACCESS_W::default();
     ea.grfAccessMode = GRANT_ACCESS;
-    ea.grfAccessPermissions = WINSTA_WRITEATTRIBUTES as u32; // Allows use of ClipCursor / SetCursorPos / etc.
+    ea.grfAccessPermissions = WINSTA_WRITEATTRIBUTES as u32;
     ea.grfInheritance = NO_INHERITANCE;
     ea.Trustee.MultipleTrusteeOperation = NO_MULTIPLE_TRUSTEE;
     ea.Trustee.pMultipleTrustee = std::ptr::null_mut();
@@ -329,7 +331,7 @@ fn add_writeattributes_to_winsta(app_container: &PSID) -> std::io::Result<()> {
     if new_acl.is_null() {
         return Err(Error::new(ErrorKind::Other, "new acl was null"));
     }
-    scopeguard::defer! {
+    defer! {
         unsafe { LocalFree(Some(windows::Win32::Foundation::HLOCAL(new_acl as *mut _))) };
     }
     if err != ERROR_SUCCESS {
@@ -340,7 +342,7 @@ fn add_writeattributes_to_winsta(app_container: &PSID) -> std::io::Result<()> {
         Ok(true) => return Ok(()),
         Ok(false) => {},
         Err(err) => {
-            log::error!("Error comparing ACL for winsta0, updating acl anyways: {err}");
+            error!("Error comparing ACL for winsta0, updating acl anyways: {err}");
         },
     }
 
@@ -352,6 +354,7 @@ fn add_writeattributes_to_winsta(app_container: &PSID) -> std::io::Result<()> {
             None,
             None,
             Some(new_acl),
+            None,
             None,
         )
     };
@@ -388,7 +391,7 @@ fn add_to_acl(app_container: &PSID, path: &Path, perms: PermissionType) -> std::
         PermissionType::Read => (FILE_GENERIC_READ | FILE_TRAVERSE | FILE_GENERIC_EXECUTE).0,
     };
     ea.grfInheritance = if matches!(perms, PermissionType::TraverseNoInherit) {
-        NO_INHERITANCE //CONTAINER_INHERIT_ACE
+        NO_INHERITANCE
     } else {
         OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
     };
@@ -403,7 +406,7 @@ fn add_to_acl(app_container: &PSID, path: &Path, perms: PermissionType) -> std::
     if new_acl.is_null() {
         return Err(Error::new(ErrorKind::Other, "new acl was null"));
     }
-    scopeguard::defer! {
+    defer! {
         unsafe { LocalFree(Some(windows::Win32::Foundation::HLOCAL(new_acl as *mut _))) };
     }
     if err != ERROR_SUCCESS {
@@ -411,26 +414,17 @@ fn add_to_acl(app_container: &PSID, path: &Path, perms: PermissionType) -> std::
     }
 
     if ea.grfInheritance == NO_INHERITANCE {
-        // Only compare ACLs if inheritance is disabled.
-        // Sometimes children don't properly inherit the ACLs,
-        // so we need to be sure to apply them even if the parent is correct
         match acl_eq(old_acl, new_acl) {
             Ok(true) => return Ok(()),
             Ok(false) => {},
             Err(err) => {
-                log::error!("Error comparing ACL for {path:?}, updating acl anyways: {err}");
+                error!("Error comparing ACL for {path:?}, updating acl anyways: {err}");
             },
         }
     }
 
     let err = if ea.grfInheritance == NO_INHERITANCE {
-        // We use SetFileSecurityW (obselete) instead of SetNamedSecurityInfoW (recommended)
-        // because SetFileSecurityW doesn't automatically propagate changes to children.
-        // Ideally SetNamedSecurityInfoW would realize that the changes don't affect the
-        // children, but it's not smart enough.
-        // This is necessary because propagating to all children of C:\ (for example) is extremely slow
-
-        let mut security_buf = vec![0; 64]; // 64 is SECURITY_DESCRIPTOR_MIN_LENGTH
+        let mut security_buf = vec![0; 64];
 
         unsafe {
             InitializeSecurityDescriptor(
@@ -548,7 +542,7 @@ pub fn set_traverse_acls(args: Vec<OsString>) -> std::io::Result<()> {
     let mut first_error = None;
     for arg in &args[1..] {
         let path = Path::new(arg);
-        if let Err(err) = add_to_acl(&psid, &path, PermissionType::TraverseNoInherit) {
+        if let Err(err) = add_to_acl(&psid, path, PermissionType::TraverseNoInherit) {
             if first_error.is_none() {
                 first_error = Some(err);
             }

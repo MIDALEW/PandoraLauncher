@@ -294,6 +294,29 @@ impl Processor {
                     crate::modals::manual_curseforge_downloads::open(request, &data, window, cx);
                 });
             },
+            MessageToFrontend::AutomodpackFingerprintRequired { .. } => {
+                let backend_handle = self.data.backend_handle.clone();
+                self.with_main_window(message, cx, |_processor, message, window, cx| {
+                    let MessageToFrontend::AutomodpackFingerprintRequired {
+                        id,
+                        server_address,
+                        fingerprint,
+                        previous_fingerprint,
+                    } = message
+                    else {
+                        unreachable!()
+                    };
+                    crate::modals::automodpack_fingerprint::open_automodpack_fingerprint(
+                        id,
+                        server_address,
+                        fingerprint,
+                        previous_fingerprint,
+                        backend_handle,
+                        window,
+                        cx,
+                    );
+                });
+            },
             MessageToFrontend::OpenOrFocusMainWindow => {
                 if let Some(handle) = self.main_window_handle {
                     let res = handle.update(cx, |_, window, _| {

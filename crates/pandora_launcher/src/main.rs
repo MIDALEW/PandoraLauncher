@@ -51,7 +51,7 @@ fn main() {
 
     #[cfg(windows)]
     if let Some(internal_set_traverse_acls) = cli.internal_set_traverse_acls {
-        if let Err(err) = command::set_traverse_acls(internal_set_traverse_acls) {
+        if let Err(err) = sandbox::set_traverse_acls(internal_set_traverse_acls) {
             eprintln!("Unable to set traverse ACLs: {err}");
             std::process::exit(1);
         } else {

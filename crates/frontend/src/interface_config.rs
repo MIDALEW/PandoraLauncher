@@ -98,27 +98,41 @@ pub struct InterfaceConfig {
     pub quick_delete_instance: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub quick_delete_skins: bool,
+    /// When enabled, every instance is sandboxed at launch unless overridden by the instance's
+    /// own sandbox settings. Only takes effect when sandboxing is available on the platform.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub sandbox_all_instances: bool,
     pub preferred_add_content_source: PreferredAddContentSource,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_mods_sort_key: InstanceContentSortKey,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_mods_sort_enabled_first: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_mods_sort_updatable_first: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_plugins_sort_key: InstanceContentSortKey,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_plugins_sort_enabled_first: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_plugins_sort_updatable_first: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_resourcepacks_sort_key: InstanceContentSortKey,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_resourcepacks_sort_enabled_first: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_resourcepacks_sort_updatable_first: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_shaders_sort_key: InstanceContentSortKey,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_shaders_sort_enabled_first: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_shaders_sort_updatable_first: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_datapacks_sort_key: InstanceContentSortKey,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_datapacks_sort_enabled_first: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub instance_datapacks_sort_updatable_first: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_mods_display: ContentListDisplay,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -601,14 +615,19 @@ impl Default for InterfaceConfig {
             preferred_add_content_source: Default::default(),
             instance_mods_sort_key: Default::default(),
             instance_mods_sort_enabled_first: Default::default(),
+            instance_mods_sort_updatable_first: Default::default(),
             instance_plugins_sort_key: Default::default(),
             instance_plugins_sort_enabled_first: Default::default(),
+            instance_plugins_sort_updatable_first: Default::default(),
             instance_resourcepacks_sort_key: Default::default(),
             instance_resourcepacks_sort_enabled_first: Default::default(),
+            instance_resourcepacks_sort_updatable_first: Default::default(),
             instance_shaders_sort_key: Default::default(),
             instance_shaders_sort_enabled_first: Default::default(),
+            instance_shaders_sort_updatable_first: Default::default(),
             instance_datapacks_sort_key: Default::default(),
             instance_datapacks_sort_enabled_first: Default::default(),
+            instance_datapacks_sort_updatable_first: Default::default(),
             instance_mods_display: Default::default(),
             instance_plugins_display: Default::default(),
             instance_resourcepacks_display: Default::default(),
@@ -657,6 +676,7 @@ impl Default for InterfaceConfig {
             skin_animation: true,
             snow_effect: false,
             background_enabled: true,
+            sandbox_all_instances: false,
         }
     }
 }

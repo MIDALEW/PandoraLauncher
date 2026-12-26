@@ -165,6 +165,7 @@ fn main() {
             target: InstallTarget::Instance(source_id),
             loader: Loader::Fabric,
             minecraft_version: from_version.as_str().into(),
+            servers: [].into(),
             files: files.into(),
         },
         modal_action: modal.clone(),

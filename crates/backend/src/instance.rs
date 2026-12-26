@@ -11,13 +11,14 @@ use anyhow::Context;
 use base64::Engine;
 use bridge::{
     instance::{
-        ContentFolder, ContentSummary, ContentUpdateContext, ContentUpdateStatus, InstanceContentID,
+        ContentFolder, ContentSummary, ContentType, ContentUpdateContext, ContentUpdateStatus, InstanceContentID,
         InstanceContentSummary, InstanceID, InstancePlaytime, InstanceServerSummary, InstanceStatus,
-        InstanceWorldSummary,
+        InstanceWorldSummary, ModpackFile, ModpackFilePath, ModpackFileSource,
     },
     keep_alive::KeepAliveHandle,
     message::{BridgeDataLoadState, MessageToFrontend},
     notify_signal::{KeepAliveNotifySignal, KeepAliveNotifySignalHandle},
+    safe_path::SafePath,
 };
 use command::PandoraProcess;
 use futures::FutureExt;
@@ -26,6 +27,7 @@ use schema::{
     auxiliary::AuxiliaryContentMeta, instance::InstanceConfiguration, loader::Loader, unique_bytes::UniqueBytes,
 };
 use serde::{Deserialize, Serialize};
+use sha1::Digest;
 use strum::IntoEnumIterator;
 use thiserror::Error;
 
@@ -646,6 +648,13 @@ impl Instance {
 
             let mut guard = backend.instance_state.write();
             let this = guard.instances.get_mut(id)?;
+
+            if content_folder == ContentFolder::Mods {
+                let dot_minecraft = this.dot_minecraft_path.clone();
+                let configuration = this.configuration.get_ref().clone();
+                result.extend(Self::automodpack_modpack_summary(&dot_minecraft, &configuration, &result));
+            }
+
             let state = &mut this.content_state[content_folder];
 
             this.content_generation = this.content_generation.wrapping_add(1);
@@ -715,6 +724,146 @@ impl Instance {
             Some(result)
         }
         .boxed()
+    }
+
+    /// A virtual modpack row for the files AutoModpack synced into `mods/`, so they are grouped
+    /// and act like any other installed modpack's children.
+    fn automodpack_modpack_summary(
+        dot_minecraft: &Path,
+        configuration: &InstanceConfiguration,
+        summaries: &[InstanceContentSummary],
+    ) -> Vec<InstanceContentSummary> {
+        if configuration.automodpack.is_none() {
+            return Vec::new();
+        }
+        let Some(synced) = crate::automodpack_client::synced_modpack(dot_minecraft) else {
+            return Vec::new();
+        };
+
+        let find_summary = |live_path: &Path| {
+            summaries
+                .iter()
+                .find(|summary| {
+                    if &*summary.path == live_path {
+                        return true;
+                    }
+                    let Some(parent) = live_path.parent() else {
+                        return false;
+                    };
+                    if summary.path.parent() != Some(parent) {
+                        return false;
+                    }
+                    let Some(name) = live_path.file_name().and_then(|name| name.to_str()) else {
+                        return false;
+                    };
+                    summary.filename.strip_suffix(".disabled") == Some(name)
+                })
+                .map(|summary| summary.content_summary.clone())
+        };
+
+        let mut used_slugs = FxHashSet::default();
+        let mut result = Vec::new();
+
+        for group in synced.groups {
+            let mut files = Vec::new();
+            for (path, hash, size) in group.files {
+                let Some(safe_path) = SafePath::new(&path) else {
+                    continue;
+                };
+                if !safe_path.as_str().starts_with("mods/") {
+                    continue;
+                }
+
+                files.push(ModpackFile {
+                    source: ModpackFileSource::DownloadUrl {
+                        url: "automodpack".into(),
+                        size: size.min(usize::MAX as u64) as usize,
+                    },
+                    path: ModpackFilePath::Path(safe_path.clone()),
+                    hash,
+                    summary: find_summary(&dot_minecraft.join(safe_path.as_str())),
+                    default_disabled: false,
+                    disabled_third_party_downloads: false,
+                    project_id: None,
+                });
+            }
+
+            if files.is_empty() {
+                continue;
+            }
+
+            let mut slug = automodpack_slug(&group.name);
+            let base = slug.clone();
+            let mut counter = 2;
+            while !used_slugs.insert(slug.clone()) {
+                slug = format!("{base}-{counter}");
+                counter += 1;
+            }
+
+            let path = dot_minecraft.join("mods").join(format!(".automodpack-{slug}.mrpack"));
+            let filename: Arc<str> = format!(".automodpack-{slug}.mrpack").into();
+
+            let mut hasher = DefaultHasher::new();
+            filename.hash(&mut hasher);
+            let filename_hash = hasher.finish();
+
+            let mut content_hash = [0u8; 20];
+            content_hash.copy_from_slice(&sha1::Sha1::digest(group.name.as_bytes()));
+
+            let file_count = files.len();
+            let content_summary = ContentSummary {
+                id: Some(format!("automodpack-{slug}").into()),
+                hash: content_hash,
+                filesize: None,
+                name: Some(group.name.clone()),
+                version_str: format!("{file_count} mods").into(),
+                rich_description: None,
+                authors: "".into(),
+                png_icon: None,
+                extra: ContentType::ModrinthModpack {
+                    files: files.into(),
+                    dependencies: Default::default(),
+                },
+            };
+            let aux = read_aux_for(&content_summary, &path).unwrap_or_default();
+
+            let lowercase_search_keys: Vec<Arc<str>> = content_summary
+                .id
+                .clone()
+                .into_iter()
+                .chain(content_summary.name.clone())
+                .chain(std::iter::once(filename.to_ascii_lowercase().into()))
+                .collect();
+
+            result.push(InstanceContentSummary {
+                content_summary: content_summary.into(),
+                id: InstanceContentID::dangling(),
+                lowercase_search_keys: lowercase_search_keys.into(),
+                filename,
+                filename_hash,
+                modified_unix_ms: 0,
+                path: path.into(),
+                can_toggle: false,
+                enabled: true,
+                content_source: schema::content::ContentSource::Manual,
+                update: ContentUpdateContext::new(
+                    ContentUpdateStatus::Unknown,
+                    configuration.loader,
+                    configuration.minecraft_version.as_str(),
+                ),
+                disabled_children: Arc::new(aux.disabled_children),
+                label: aux.label,
+                child_labels: Arc::new(aux.child_labels),
+            });
+        }
+
+        let grouped_files: usize = result
+            .iter()
+            .map(|summary| summary.content_summary.extra.modpack_files().map(|files| files.len()).unwrap_or(0))
+            .sum();
+        log::debug!("AutoModpack: {} mod files in {} modpack groups", grouped_files, result.len());
+
+        result
     }
 
     fn load_content_all(
@@ -1538,4 +1687,154 @@ fn load_servers_summary(
     }
 
     Ok(summaries)
+}
+
+fn automodpack_slug(name: &str) -> String {
+    let mut slug = String::new();
+    for character in name.chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() { "modpack".to_owned() } else { slug }
+}
+
+#[cfg(test)]
+mod automodpack_grouping_tests {
+    use super::*;
+    use schema::content::ContentSource;
+
+    fn child_summary(path: std::path::PathBuf) -> InstanceContentSummary {
+        InstanceContentSummary {
+            content_summary: Arc::new(ContentSummary {
+                id: Some("testmod".into()),
+                hash: [1; 20],
+                filesize: Some(10),
+                name: Some("Test Mod".into()),
+                version_str: "1.0".into(),
+                rich_description: None,
+                authors: "".into(),
+                png_icon: None,
+                extra: ContentType::Fabric,
+            }),
+            id: InstanceContentID::dangling(),
+            lowercase_search_keys: Default::default(),
+            filename: "a.jar".into(),
+            filename_hash: 0,
+            modified_unix_ms: 0,
+            path: path.into(),
+            can_toggle: true,
+            enabled: true,
+            content_source: ContentSource::Manual,
+            update: ContentUpdateContext::new(ContentUpdateStatus::Unknown, Loader::Fabric, "1.21.1"),
+            disabled_children: Default::default(),
+            label: Default::default(),
+            child_labels: Default::default(),
+        }
+    }
+
+    #[test]
+    fn synced_mods_are_grouped_under_a_modpack() {
+        let root = std::env::temp_dir().join(format!("pandora-automodpack-test-{}", uuid::Uuid::new_v4()));
+        let mods = root.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join("a.jar"), b"0123456789").unwrap();
+        crate::automodpack_state::write_test_pack(
+            &root,
+            serde_json::json!({
+                "modpackId": "abc1234",
+                "modpackName": "Test Pack",
+                "categories": {"base": {"required": {
+                    "displayName": "Test Pack",
+                    "required": true,
+                    "files": {"mods/a.jar": {
+                        "sha1": "a".repeat(40),
+                        "size": "10",
+                        "type": "mod"
+                    }}
+                }}}
+            }),
+            &["required"],
+        );
+
+        let mut configuration = InstanceConfiguration::new("1.21.1".into(), Loader::Fabric);
+        configuration.automodpack = Some(schema::instance::InstanceAutomodpackConfig::default());
+        let child = child_summary(mods.join("a.jar"));
+
+        let summaries = Instance::automodpack_modpack_summary(&root, &configuration, &[child]);
+        assert_eq!(summaries.len(), 1);
+        let summary = &summaries[0];
+        assert_eq!(summary.content_summary.name.as_deref(), Some("Test Pack (required)"));
+        assert_eq!(&*summary.content_summary.version_str, "1 mods");
+        let files = summary.content_summary.extra.modpack_files().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path.as_str(), "mods/a.jar");
+        assert_eq!(files[0].summary.as_ref().unwrap().id.as_deref(), Some("testmod"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn server_groups_become_separate_modpack_rows() {
+        let root = std::env::temp_dir().join(format!("pandora-automodpack-test-{}", uuid::Uuid::new_v4()));
+        let mods = root.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join("a.jar"), b"0123456789").unwrap();
+        std::fs::write(mods.join("b.jar"), b"0123456789").unwrap();
+        crate::automodpack_state::write_test_pack(
+            &root,
+            serde_json::json!({
+                "modpackId": "abc1234",
+                "modpackName": "Test Pack",
+                "categories": {"base": {
+                    "required": {
+                        "displayName": "Required",
+                        "required": true,
+                        "files": {"mods/a.jar": {
+                            "sha1": "a".repeat(40),
+                            "size": "10",
+                            "type": "mod"
+                        }}
+                    },
+                    "optional": {
+                        "displayName": "Optional",
+                        "files": {"mods/b.jar": {
+                            "sha1": "b".repeat(40),
+                            "size": "10",
+                            "type": "mod"
+                        }}
+                    }
+                }}
+            }),
+            &["required", "optional"],
+        );
+
+        let mut configuration = InstanceConfiguration::new("1.21.1".into(), Loader::Fabric);
+        configuration.automodpack = Some(schema::instance::InstanceAutomodpackConfig::default());
+        let children = [child_summary(mods.join("a.jar")), child_summary(mods.join("b.jar"))];
+
+        let summaries = Instance::automodpack_modpack_summary(&root, &configuration, &children);
+        assert_eq!(summaries.len(), 2);
+        let names: Vec<&str> = summaries.iter().filter_map(|summary| summary.content_summary.name.as_deref()).collect();
+        assert!(names.contains(&"Required (required)"));
+        assert!(names.contains(&"Optional (optional)"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn no_modpack_row_without_automodpack() {
+        let root = std::env::temp_dir().join(format!("pandora-automodpack-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+
+        let configuration = InstanceConfiguration::new("1.21.1".into(), Loader::Fabric);
+        assert!(Instance::automodpack_modpack_summary(&root, &configuration, &[]).is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
