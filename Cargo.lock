@@ -694,8 +694,10 @@ dependencies = [
 name = "backend"
 version = "4.2.6"
 dependencies = [
+ "aes 0.8.4",
  "anyhow",
  "auth",
+ "aws-lc-rs",
  "base64",
  "bridge",
  "chrono",
@@ -707,6 +709,7 @@ dependencies = [
  "futures",
  "hex",
  "hickory-resolver",
+ "hmac 0.12.1",
  "image",
  "indexmap 2.14.0",
  "junction",
@@ -722,7 +725,6 @@ dependencies = [
  "notify 8.2.0",
  "notify-debouncer-full",
  "once_cell",
- "openssl",
  "os_info",
  "parking_lot",
  "rand 0.8.8",

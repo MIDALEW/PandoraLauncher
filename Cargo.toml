@@ -91,7 +91,12 @@ rustls = { version = "0.23.26", default-features = false, features = [
   "std",
   "tls12",
 ] }
-openssl = "0.10"
+aes = "0.8.4"
+aws-lc-rs = { version = "1.18.0", default-features = false, features = [
+  "alloc",
+  "aws-lc-sys",
+] }
+hmac = "0.12.1"
 rust-embed = "8.7.2"
 rustc-hash = "2.1.1"
 sanitize-filename = "0.6.0"

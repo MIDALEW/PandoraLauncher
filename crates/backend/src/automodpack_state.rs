@@ -174,10 +174,6 @@ impl NativeStorage {
     }
 
     /// AutoModpack's certificate trust store, shared by every instance using this data root.
-    pub(crate) fn known_hosts_file(&self) -> PathBuf {
-        self.data_root.join("known-hosts.json")
-    }
-
     /// Records an exact certificate pin for `origin` (formatted `host:port`) under the
     /// AutoModpack reason vocabulary (`TOFU`, `ADDRESS_PIN`, `SEED`).
     ///
@@ -1328,7 +1324,7 @@ mod tests {
         // An existing primitive entry (the adapter's legacy shape) is preserved.
         let legacy = "c".repeat(64);
         std::fs::write(
-            storage.known_hosts_file(),
+            known_hosts_path(&storage.data_root),
             format!(r#"{{"hosts":{{"legacy.example:25565":"{legacy}"}}}}"#),
         )
         .unwrap();
@@ -1353,7 +1349,7 @@ mod tests {
         let fingerprint = "a".repeat(64);
         storage.trust_origin("example.com:25565", &fingerprint, "TOFU").unwrap();
         assert_eq!(storage.trusted_origin("example.com:25565").as_deref(), Some(fingerprint.as_str()));
-        let local_file = NativeStorage::client_paths(&game_dir).known_hosts_file();
+        let local_file = known_hosts_path(&NativeStorage::client_paths(&game_dir).data_root);
         assert!(local_file.is_file(), "the mod's instance-local trust store must be written");
         assert_eq!(
             trusted_origin_in_data_root(&NativeStorage::client_paths(&game_dir).data_root, "example.com:25565")
