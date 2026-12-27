@@ -17,3 +17,6 @@ pub use crate::path_rules::{PathPermission, PathRule, PathRules};
 pub use crate::sandbox::PandoraSandbox;
 pub use crate::sandbox::SandboxPathGrant;
 pub use crate::spawner::spawn_sandboxed;
+
+#[cfg(windows)]
+pub use crate::windows::appcontainer::set_traverse_acls;
