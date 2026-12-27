@@ -166,7 +166,7 @@ pub enum PandoraStdioWriteMode {
     Pipe,
 }
 
-#[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PandoraArg(pub Cow<'static, OsStr>);
 
 impl From<&'static str> for PandoraArg {

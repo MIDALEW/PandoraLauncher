@@ -102,9 +102,9 @@ impl Default for PandoraSandbox {
             #[cfg(target_os = "linux")]
             sandbox_dir: Arc::<Path>::from(Path::new("")),
             #[cfg(windows)]
-            name: Arc::new(OsStr::new("")),
+            name: Arc::from(OsStr::new("")),
             #[cfg(windows)]
-            description: Arc::new(OsStr::new("")),
+            description: Arc::from(OsStr::new("")),
             #[cfg(windows)]
             self_elevate_for_acl_arg: None,
             #[cfg(windows)]

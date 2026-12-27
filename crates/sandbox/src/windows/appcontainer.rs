@@ -19,10 +19,10 @@ use windows::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW,
                 GetSecurityInfo, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, SE_WINDOW_OBJECT, SetEntriesInAclW,
-                SetNamedSecurityInfoW, SetSecurityDescriptorDacl, TRUSTEE_IS_GROUP, TRUSTEE_IS_SID,
+                SetNamedSecurityInfoW, SetSecurityInfo, TRUSTEE_IS_GROUP, TRUSTEE_IS_SID,
             },
-            CONTAINER_INHERIT_ACE, CreateWellKnownSid, DeriveCapabilitySidsFromName, FreeSid, GetAce,
-            InitializeSecurityDescriptor,
+            CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, DeriveCapabilitySidsFromName,
+            FreeSid, GetAce, InitializeSecurityDescriptor,
             Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName},
             NO_INHERITANCE, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
             SetFileSecurityW, SetSecurityDescriptorDacl, WELL_KNOWN_SID_TYPE, WinCapabilityInternetClientServerSid,
@@ -44,17 +44,17 @@ use windows::{
     core::{HRESULT, PCWSTR, PWSTR},
 };
 
-use command::{PandoraArg, PandoraChild, PandoraCommand, SpawnContext, spawn_with_attributes};
+use command::{PandoraChild, PandoraCommand, SpawnContext, spawn_with_attributes};
 
 use crate::PandoraSandbox;
 
 pub async fn spawn(command: PandoraCommand, sandbox: PandoraSandbox) -> std::io::Result<PandoraChild> {
     tokio::task::spawn_blocking(move || prepare(command, &sandbox))
         .await
-        .map_err(|e| Error::new(ErrorKind::Other, e.to_string()))??
+        .map_err(|e| Error::new(ErrorKind::Other, e.to_string()))?
 }
 
-fn prepare(mut command: PandoraCommand, sandbox: &PandoraSandbox) -> std::io::Result<PandoraChild> {
+fn prepare(command: PandoraCommand, sandbox: &PandoraSandbox) -> std::io::Result<PandoraChild> {
     let mut context = SpawnContext::default();
     let app_container_sid = create_app_container(sandbox)?;
     defer! {
@@ -218,7 +218,7 @@ fn prepare(mut command: PandoraCommand, sandbox: &PandoraSandbox) -> std::io::Re
     });
 
     if !parents.is_empty() {
-        let Some(self_elevate_for_acl_arg) = sandbox.self_elevate_for_acl_arg else {
+        let Some(self_elevate_for_acl_arg) = sandbox.self_elevate_for_acl_arg.clone() else {
             return Err(Error::new(
                 ErrorKind::Other,
                 "unable to do elevated acl modification because self_elevate_for_acl_arg wasn't set",
@@ -354,7 +354,6 @@ fn add_writeattributes_to_winsta(app_container: &PSID) -> std::io::Result<()> {
             None,
             None,
             Some(new_acl),
-            None,
             None,
         )
     };
